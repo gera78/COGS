@@ -2,7 +2,7 @@ TABL Y0000CO_COGS_WLI - COGS - Operational execution task list
 Table class      : TRANSP
 Delivery class   : A
 Client dependent : X
-Data class/size  : APPL1 / 1
+Data class/size  : APPL1 / 8
 Buffering        : N
 Last changed     : AMORIMM 2026-08-27
 

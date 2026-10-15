@@ -2,7 +2,7 @@ TABL Y0000CO_COGS - Y0000CO_COGS
 Table class      : TRANSP
 Delivery class   : A
 Client dependent : X
-Data class/size  : APPL1 / 9
+Data class/size  : APPL0 / 8
 Buffering        : N
 Last changed     : AMORIMM 2026-08-27
 
@@ -40,7 +40,7 @@ POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG  
 31     RKCUR                          FINS_CURRK                     CUKY 5      0                                                                            Global Currency
 32     HSL                            Y0000CO_HSL                    CURR 23     2                                  Y0000CO_COGS-RHCUR                        Bal Tr Crcy
 33     HSL_PER                        Y0000CO_HSL_PER                CURR 15     4                                  Y0000CO_COGS-RHCUR                        Trans. Price Per UOM
-34     WSL                            Y0000CO_WSL                    CURR 23     2                                  Y0000CO_COGS-RHCUR                        Bal Tr Crcy
+34     WSL                            Y0000CO_WSL                    CURR 23     2                                  Y0000CO_COGS-RHCUR                        Trans. Crcy
 35     MSL                            Y0000CO_MSL                    QUAN 23     3                                  Y0000CO_COGS-RUNIT                        Change in Qty
 36     RMSL                           Y0000CO_RMSL                   QUAN 23     3                                  Y0000CO_COGS-RUNIT                        Reference quantity
 37     RUNIT                          MEINS                          UNIT 3      0                                                                            Base Unit of Measure

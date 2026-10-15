@@ -1,0 +1,11 @@
+DTEL Y0000CO_PERCENT_SUM - Percent SUM
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Perc SUM
+Medium label     : Percent SUM
+Long label       : Percent SUM
+Heading          : Percent SUM
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-17

@@ -2,7 +2,7 @@ TABL Y0000CO_COGS_BAL - COGS - Balance
 Table class      : TRANSP
 Delivery class   : A
 Client dependent : X
-Data class/size  : APPL1 / 7
+Data class/size  : APPL1 / 6
 Buffering        : N
 Last changed     : AMORIMM 2026-08-27
 

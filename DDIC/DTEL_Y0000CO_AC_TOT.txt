@@ -8,4 +8,4 @@ Long label       : Total Stock Val
 Heading          : Total Stock Val
 Search help      :
 Parameter ID     :
-Last changed     : AMORIMM 2026-08-19
+Last changed     : AMORIMM 2026-08-11

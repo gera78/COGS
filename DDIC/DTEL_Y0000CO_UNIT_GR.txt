@@ -8,4 +8,4 @@ Long label       : GR per Unit
 Heading          : GR per Unit
 Search help      :
 Parameter ID     :
-Last changed     : AMORIMM 2026-08-19
+Last changed     : PETRINIL 2026-02-20

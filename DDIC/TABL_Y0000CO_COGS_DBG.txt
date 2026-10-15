@@ -2,7 +2,7 @@ TABL Y0000CO_COGS_DBG - COGS - Debug
 Table class      : TRANSP
 Delivery class   : A
 Client dependent : X
-Data class/size  : APPL1 / 4
+Data class/size  : APPL0 / 3
 Buffering        : N
 Last changed     : AMORIMM 2026-08-27
 
@@ -44,7 +44,7 @@ POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG  
 35     VL_SER                         Y0000CO_SER                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    VAS Val Trxn
 36     VL_SER_IC                      Y0000CO_SER_IC                 CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    SER IC
 37     VL_HSL                         Y0000CO_HSL                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Bal Tr Crcy
-38     VL_WSL                         Y0000CO_WSL                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Bal Tr Crcy
+38     VL_WSL                         Y0000CO_WSL                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Trans. Crcy
 39     VL_ICP                         Y0000CO_COGS_ICP               D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    ICP intercompany price
 40     VL_UN_ICP                      Y0000CO_COGS_ICP               D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    ICP intercompany price
 41     VL_FX                          Y0000CO_FX                     D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    FX
@@ -88,7 +88,7 @@ POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG  
 79     PERCENT_FR1                    Y0000CO_PERCENT_FR1            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent FR1
 80     PERCENT_FR3                    Y0000CO_PERCENT_FR3            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent FR3
 81     PERCENT_BSX                    Y0000CO_PERCENT_BSX            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent BSX
-82     PERCENT_SER                    Y0000CO_PERCENT_SER            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Y0000CO_PERCENT_SER
+82     PERCENT_SER                    Y0000CO_PERCENT_SER            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent SER
 83     PERCENT_SUM                    Y0000CO_PERCENT_SUM            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent SUM
 84     CK_CHANGE_ITEM                 CHAR1                          CHAR 1      0                                                                            Single-Character Flag
 85     CK_CHANGE_PER                  CHAR1                          CHAR 1      0                                                                            Single-Character Flag

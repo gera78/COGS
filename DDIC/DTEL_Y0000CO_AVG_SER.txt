@@ -8,4 +8,4 @@ Long label       : Avg SER
 Heading          : Avg SER
 Search help      :
 Parameter ID     :
-Last changed     : AMORIMM 2026-08-19
+Last changed     : AMORIMM 2026-08-10
