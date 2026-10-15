@@ -8,4 +8,4 @@ Long label       : Percent SUM
 Heading          : Percent SUM
 Search help      :
 Parameter ID     :
-Last changed     : AMORIMM 2026-08-17
+Last changed     : AMORIMM 2026-08-19

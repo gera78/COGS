@@ -2,10 +2,10 @@ DTEL Y0000CO_BAL_PER_FR1 - PER_FR1
 Domain           :
 Data type        : D34N
 Length / Decimals: 34 / 0
-Short label      : Per FR1
-Medium label     : Per FR1
-Long label       : Per FR1
-Heading          : Per FR1
+Short label      : PER_FR1
+Medium label     : PER_FR1
+Long label       : PER_FR1
+Heading          : PER_FR1
 Search help      :
 Parameter ID     :
-Last changed     : AMORIMM 2026-08-10
+Last changed     : AMORIMM 2026-08-19

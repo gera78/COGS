@@ -1,4 +1,4 @@
-DTEL Y0000CO_PERCENT_SER - Percent SER
+DTEL Y0000CO_PERCENT_SER - Y0000CO_PERCENT_SER
 Domain           :
 Data type        : D34N
 Length / Decimals: 34 / 0
@@ -8,4 +8,4 @@ Long label       : Percent SER
 Heading          : Percent SER
 Search help      :
 Parameter ID     :
-Last changed     : AMORIMM 2026-08-17
+Last changed     : AMORIMM 2026-08-19
