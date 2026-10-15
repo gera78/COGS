@@ -1,0 +1,1350 @@
+*----------------------------------------------------------------------*
+* Description : Reconciles the period-closing balance against SAP's
+*                standard Material Ledger / CKM3 (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_CKM3
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Compares, line by line, the period-closing balance calculated by the
+*  solution (Y0000CO_COGS, TYPE='PT') against the standard Material
+*  Ledger (CKMLPP/CKMLCR), classifying each line as
+*  MATCH/DIFF/NO_CKM/CARRY and attempting an automatic reconciliation
+*  of any real difference found.
+*
+*  Used as a cross-check control, either manually or automatically
+*  after Save (via Y0000CO_COGS_SCHED, Y0000CO_COGS_AUTORUN, or
+*  Y0000CO_COGS_ADMIN's P_VAL mode).
+*
+*  Typical business use:
+*  Run by internal controls/accounting close to confirm that the custom
+*  landed-cost solution agrees with SAP's official costing.
+*
+*  Main Steps
+*  1. FETCH_OUR_SIDE reads our period totals; RESOLVE_KALNR looks up the
+*     material's costing number.
+*  2. FETCH_CKM_VALUES reads the Material Ledger balance for the following
+*     period (which reflects our period's closing balance).
+*  3. COMPARE_AND_BUILD_RESULT compares quantity/value/price within
+*     tolerance and classifies the result.
+*  4. RECONCILE_EXTEMPORANEOUS runs a 4-step chain (snapshot match / tail
+*     documents / next period / currency mismatch) before accepting a line
+*     as a genuine DIFF.
+*  5. P_SAVE persists the result to Y0000CO_COGS_CK3; otherwise it is only
+*     displayed on screen.
+*
+*  Important technical notes from development:
+*  - GC_RECONCILE_TOL = 0.02 (value tolerance) and GC_QTTY_TOL = 0.001
+*    (quantity tolerance) drive the MATCH/DIFF classification.
+*  - CARRY lines (IND_CARRY='X') are deliberately excluded from
+*    comparison - they do not represent a real Material Ledger closing
+*    event.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Report Y0000CO_COGS_CKM3
+*&---------------------------------------------------------------------*
+*& Compares the closing balance of each period (Y0000CO_COGS, TYPE = 'PT')
+*& against the Material Ledger (CKMLPP/CKMLCR, same source as CKM3N).
+*&---------------------------------------------------------------------*
+REPORT y0000co_cogs_ckm3.
+
+INCLUDE <icon>.
+
+TABLES: y0000co_cogs.
+
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-t01.
+  SELECT-OPTIONS:
+    s_bukrs  FOR y0000co_cogs-bukrs,
+    s_werks  FOR y0000co_cogs-werks,
+    s_matnr  FOR y0000co_cogs-matnr,
+    s_period FOR y0000co_cogs-fiscyearper.
+  PARAMETERS:
+    p_curtp TYPE ckmlcr-curtp DEFAULT '10' MODIF ID liv.
+SELECTION-SCREEN END OF BLOCK b01.
+
+
+SELECTION-SCREEN BEGIN OF BLOCK b05 WITH FRAME TITLE TEXT-t05.
+  PARAMETERS:
+    p_new  RADIOBUTTON GROUP rmod DEFAULT 'X' USER-COMMAND uc_mode,
+    p_hist RADIOBUTTON GROUP rmod.
+SELECTION-SCREEN END OF BLOCK b05.
+
+
+SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE TEXT-t02.
+  PARAMETERS:
+    p_green  AS CHECKBOX DEFAULT 'X' MODIF ID liv,
+    p_yellow AS CHECKBOX DEFAULT ''  MODIF ID liv,
+    p_red    AS CHECKBOX DEFAULT 'X' MODIF ID liv,
+    p_carry  AS CHECKBOX DEFAULT ''  MODIF ID liv.
+SELECTION-SCREEN END OF BLOCK b02.
+
+SELECTION-SCREEN BEGIN OF BLOCK b06 WITH FRAME TITLE TEXT-t06.
+  PARAMETERS:
+    p_dqtty  AS CHECKBOX DEFAULT 'X',
+    p_dval   AS CHECKBOX DEFAULT 'X',
+    p_dprice AS CHECKBOX DEFAULT ''.
+SELECTION-SCREEN END OF BLOCK b06.
+
+SELECTION-SCREEN BEGIN OF BLOCK b04 WITH FRAME TITLE TEXT-t04.
+  PARAMETERS:
+    p_delck3 AS CHECKBOX DEFAULT '' MODIF ID liv,
+    p_save   AS CHECKBOX DEFAULT '' MODIF ID liv.
+
+SELECTION-SCREEN END OF BLOCK b04.
+
+TYPES: BEGIN OF ty_our_side,
+         bukrs       TYPE bukrs,
+         werks       TYPE werks_d,
+         matnr       TYPE matnr,
+         fiscyearper TYPE jahrper,
+         timestamp   TYPE y0000co_cogs-timestamp,
+         bdatj       TYPE ckmlpp-bdatj,
+         poper       TYPE ckmlpp-poper,
+         tot_qtty    TYPE acdoca-rmsl,
+         ac_tot      TYPE wrbtr,
+         price       TYPE wrbtr,
+         ind_carry   TYPE y0000co_cogs-ind_carry,
+       END OF ty_our_side.
+
+TYPES: BEGIN OF ty_kalnr_map,
+         bukrs TYPE bukrs,
+         werks TYPE werks_d,
+         matnr TYPE matnr,
+         kalnr TYPE ckmlhd-kalnr,
+       END OF ty_kalnr_map.
+
+TYPES: BEGIN OF ty_ckm_value,
+         kalnr    TYPE ckmlpp-kalnr,
+         bdatj    TYPE ckmlpp-bdatj,
+         poper    TYPE ckmlpp-poper,
+         lbkum    TYPE acdoca-rmsl,
+         salk3    TYPE wrbtr,
+         pvprs    TYPE ckmlcr-pvprs,
+         peinh    TYPE ckmlcr-peinh,
+         curtp    TYPE ckmlcr-curtp,
+       END OF ty_ckm_value.
+
+TYPES: BEGIN OF ty_result,
+         status_icon TYPE icon_d,
+         status_txt  TYPE char10,
+         bukrs       TYPE bukrs,
+         werks       TYPE werks_d,
+         matnr       TYPE matnr,
+         fiscyearper TYPE jahrper,
+         timestamp   TYPE y0000co_cogs-timestamp,
+         qtty_new    TYPE acdoca-rmsl,
+         qtty_ckm    TYPE acdoca-rmsl,
+         diff_qtty   TYPE acdoca-rmsl,
+         val_new     TYPE wrbtr,
+         val_ckm     TYPE wrbtr,
+         diff_val    TYPE wrbtr,
+         price_new   TYPE wrbtr,
+         price_ckm   TYPE ckmlcr-pvprs,
+         diff_price  TYPE wrbtr,
+         ckm_found   TYPE abap_bool,
+         ckm_level   TYPE char12,
+         ckm_curtp   TYPE ckmlcr-curtp,
+         last_doc_val TYPE wrbtr,
+         gap_count   TYPE i,
+         cellcolor   TYPE lvc_t_scol,
+       END OF ty_result.
+
+TYPES: ty_result_tab TYPE STANDARD TABLE OF ty_result WITH DEFAULT KEY.
+
+TYPES: BEGIN OF ty_factor_cache,
+         werks  TYPE werks_d,
+         factor TYPE i,
+       END OF ty_factor_cache.
+
+CONSTANTS: gc_reconcile_tol TYPE wrbtr VALUE '0.02'.
+CONSTANTS: gc_qtty_tol TYPE acdoca-rmsl VALUE '0.001'.
+
+DATA: gt_our_side TYPE STANDARD TABLE OF ty_our_side,
+      gt_kalnr    TYPE STANDARD TABLE OF ty_kalnr_map,
+      gt_ckm      TYPE STANDARD TABLE OF ty_ckm_value,
+      gt_result   TYPE STANDARD TABLE OF ty_result,
+      gt_fcat     TYPE lvc_t_fcat,
+      gs_layout   TYPE lvc_s_layo,
+      gt_factor_cache TYPE STANDARD TABLE OF ty_factor_cache,
+      gv_total_match TYPE i,
+      gv_total_diff  TYPE i,
+      gv_total_no_ckm TYPE i,
+      gv_total_carry  TYPE i.
+
+AT SELECTION-SCREEN OUTPUT.
+
+  LOOP AT SCREEN.
+
+    IF screen-group1 = 'LIV'.
+
+      IF p_hist = 'X'.
+        screen-input = 0.
+      ELSE.
+        screen-input = 1.
+      ENDIF.
+
+      MODIFY SCREEN.
+
+    ENDIF.
+
+  ENDLOOP.
+
+
+START-OF-SELECTION.
+
+  IF p_hist = 'X'.
+
+    PERFORM read_from_ck3_history.
+    PERFORM display_result.
+
+  ELSE.
+
+    IF p_delck3 = 'X'.
+      PERFORM delete_ck3_data.
+    ENDIF.
+
+    PERFORM fetch_our_side.
+
+    IF gt_our_side[] IS INITIAL.
+      MESSAGE 'No period-closing (PT) data found for the given scope' TYPE 'I'.
+      RETURN.
+    ENDIF.
+
+    PERFORM resolve_kalnr.
+    PERFORM fetch_ckm_values.
+    PERFORM compare_and_build_result.
+
+    IF p_save = 'X'.
+      PERFORM save_ck3_results.
+    ELSE.
+      PERFORM display_result.
+    ENDIF.
+
+  ENDIF.
+
+
+FORM read_from_ck3_history.
+
+  DATA: lt_ck3 TYPE STANDARD TABLE OF y0000co_cogs_ck3.
+
+  SELECT *
+    FROM y0000co_cogs_ck3
+    INTO TABLE @lt_ck3
+    WHERE bukrs       IN @s_bukrs
+      AND werks       IN @s_werks
+      AND matnr       IN @s_matnr
+      AND fiscyearper IN @s_period.
+
+  IF lt_ck3[] IS INITIAL.
+    MESSAGE 'No saved Y0000CO_COGS_CK3 record found for the given scope' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  " keeps only the most recent execution (CK3_TS) per material/period -
+  " in case more than one Save was recorded for the same scope
+  SORT lt_ck3 BY bukrs werks matnr fiscyearper ck3_ts DESCENDING.
+  DELETE ADJACENT DUPLICATES FROM lt_ck3 COMPARING bukrs werks matnr fiscyearper.
+
+  LOOP AT lt_ck3 INTO DATA(ls_ck3).
+
+    DATA(ls_hist_res) = VALUE ty_result(
+      status_icon = COND icon_d(
+        WHEN ls_ck3-status_txt = 'MATCH'  THEN icon_led_green
+        WHEN ls_ck3-status_txt = 'NO_CKM' THEN icon_led_yellow
+        WHEN ls_ck3-status_txt = 'CARRY'  THEN icon_led_inactive
+        ELSE icon_led_red
+      )
+      status_txt  = ls_ck3-status_txt
+      bukrs       = ls_ck3-bukrs
+      werks       = ls_ck3-werks
+      matnr       = ls_ck3-matnr
+      fiscyearper = ls_ck3-fiscyearper
+      qtty_new    = ls_ck3-qtty_new
+      qtty_ckm    = ls_ck3-qtty_ckm
+      diff_qtty   = ls_ck3-diff_qtty
+      val_new     = ls_ck3-val_new
+      val_ckm     = ls_ck3-val_ckm
+      diff_val    = ls_ck3-diff_val
+      price_new   = ls_ck3-price_new
+      price_ckm   = ls_ck3-price_ckm
+      diff_price  = ls_ck3-diff_price
+      ckm_curtp   = ls_ck3-curtp
+      ckm_level   = ls_ck3-valid_lvl
+      last_doc_val = ls_ck3-last_doc_val
+      ckm_found   = abap_true
+    ).
+
+    " cell coloring - same logic as the normal path
+    IF p_dqtty = 'X' AND ls_hist_res-qtty_new <> ls_hist_res-qtty_ckm.
+      PERFORM add_cell_color USING 'QTTY_NEW' CHANGING ls_hist_res-cellcolor.
+      PERFORM add_cell_color USING 'QTTY_CKM' CHANGING ls_hist_res-cellcolor.
+      PERFORM add_cell_color USING 'DIFF_QTTY' CHANGING ls_hist_res-cellcolor.
+    ENDIF.
+
+    IF p_dval = 'X' AND ls_hist_res-val_new <> ls_hist_res-val_ckm.
+      PERFORM add_cell_color USING 'VAL_NEW' CHANGING ls_hist_res-cellcolor.
+      PERFORM add_cell_color USING 'VAL_CKM' CHANGING ls_hist_res-cellcolor.
+      PERFORM add_cell_color USING 'DIFF_VAL' CHANGING ls_hist_res-cellcolor.
+    ENDIF.
+
+    IF p_dprice = 'X' AND ls_hist_res-price_new <> ls_hist_res-price_ckm.
+      PERFORM add_cell_color USING 'PRICE_NEW' CHANGING ls_hist_res-cellcolor.
+      PERFORM add_cell_color USING 'PRICE_CKM' CHANGING ls_hist_res-cellcolor.
+      PERFORM add_cell_color USING 'DIFF_PRICE' CHANGING ls_hist_res-cellcolor.
+    ENDIF.
+
+    " _CK3 only saves DIFF - so, unlike the normal path (which also
+    " has MATCH/NO_CKM/CARRY), every saved row IS a DIFF. Filters for
+    " real: only shows it if ANY of the flagged criteria actually
+    " diverged for that specific row (not just cell coloring).
+    IF ls_hist_res-status_txt = 'DIFF' AND ls_hist_res-cellcolor[] IS INITIAL.
+      CONTINUE.
+    ENDIF.
+
+    APPEND ls_hist_res TO gt_result.
+
+  ENDLOOP.
+
+  WRITE: / 'Y0000CO_COGS_CK3: showing', lines( gt_result ), 'saved record(s) (most recent execution per material).'.
+  SKIP.
+
+ENDFORM.
+
+
+FORM delete_ck3_data.
+
+  DATA: lv_deleted TYPE i.
+
+  DELETE FROM y0000co_cogs_ck3
+    WHERE bukrs       IN s_bukrs
+      AND werks       IN s_werks
+      AND matnr       IN s_matnr
+      AND fiscyearper IN s_period.
+
+  lv_deleted = sy-dbcnt.
+  COMMIT WORK.
+
+  WRITE: / 'Y0000CO_COGS_CK3:', lv_deleted, 'row(s) deleted before processing.'.
+
+ENDFORM.
+
+
+FORM fetch_our_side.
+
+  DATA: lt_raw TYPE STANDARD TABLE OF y0000co_cogs.
+
+  SELECT *
+    FROM y0000co_cogs
+    INTO TABLE @lt_raw
+    WHERE bukrs       IN @s_bukrs
+      AND werks       IN @s_werks
+      AND matnr       IN @s_matnr
+      AND fiscyearper IN @s_period
+      AND type        = 'PT'.
+
+  " if the whitelist (Y0000CO_COGS_BKL) is populated, remove
+  " unauthorized entries from the comparison - prevents CKM3 from
+  " flagging a difference for materials that should never have been
+  " processed by the main engine
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_bkl
+    INTO @DATA(lv_bkl_active).
+
+  IF sy-subrc = 0 AND lt_raw[] IS NOT INITIAL.
+
+    TYPES: BEGIN OF ty_wm,
+             werks TYPE werks_d,
+             matnr TYPE matnr,
+           END OF ty_wm.
+
+    DATA: lt_distinct TYPE STANDARD TABLE OF ty_wm,
+          lt_bkl_ok   TYPE STANDARD TABLE OF ty_wm.
+
+    LOOP AT lt_raw INTO DATA(ls_raw_chk).
+      APPEND VALUE ty_wm( werks = ls_raw_chk-werks matnr = ls_raw_chk-matnr ) TO lt_distinct.
+    ENDLOOP.
+
+    SORT lt_distinct BY werks matnr.
+    DELETE ADJACENT DUPLICATES FROM lt_distinct COMPARING werks matnr.
+
+    SELECT DISTINCT m~bwkey AS werks, m~matnr
+      FROM mbew AS m
+      INNER JOIN y0000co_cogs_bkl AS b
+        ON b~bklas = m~bklas
+      INTO TABLE @lt_bkl_ok
+      FOR ALL ENTRIES IN @lt_distinct
+      WHERE m~bwkey = @lt_distinct-werks
+        AND m~matnr = @lt_distinct-matnr.
+
+    SORT lt_bkl_ok BY werks matnr.
+
+    LOOP AT lt_raw INTO DATA(ls_raw_del).
+
+      READ TABLE lt_bkl_ok TRANSPORTING NO FIELDS
+        WITH KEY werks = ls_raw_del-werks matnr = ls_raw_del-matnr
+        BINARY SEARCH.
+
+      IF sy-subrc <> 0.
+        DELETE lt_raw WHERE werks = ls_raw_del-werks AND matnr = ls_raw_del-matnr.
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDIF.
+
+  LOOP AT lt_raw INTO DATA(ls_raw).
+
+    APPEND VALUE ty_our_side(
+      bukrs       = ls_raw-bukrs
+      werks       = ls_raw-werks
+      matnr       = ls_raw-matnr
+      fiscyearper = ls_raw-fiscyearper
+      timestamp   = ls_raw-timestamp
+      bdatj       = ls_raw-fiscyearper(4)
+      poper       = ls_raw-fiscyearper+4(3)
+      tot_qtty    = ls_raw-tot_qtty
+      ac_tot      = ls_raw-ac_tot
+      price       = ls_raw-pu_tot
+      ind_carry   = ls_raw-ind_carry
+    ) TO gt_our_side.
+
+  ENDLOOP.
+
+ENDFORM.
+
+FORM fetch_our_side_old.
+
+  DATA: lt_raw TYPE STANDARD TABLE OF y0000co_cogs.
+
+  SELECT *
+    FROM y0000co_cogs
+    INTO TABLE @lt_raw
+    WHERE bukrs       IN @s_bukrs
+      AND werks       IN @s_werks
+      AND matnr       IN @s_matnr
+      AND fiscyearper IN @s_period
+      AND type        = 'PT'.
+
+  LOOP AT lt_raw INTO DATA(ls_raw).
+
+    APPEND VALUE ty_our_side(
+      bukrs       = ls_raw-bukrs
+      werks       = ls_raw-werks
+      matnr       = ls_raw-matnr
+      fiscyearper = ls_raw-fiscyearper
+      timestamp   = ls_raw-timestamp
+      bdatj       = ls_raw-fiscyearper(4)
+      poper       = ls_raw-fiscyearper+4(3)
+      tot_qtty    = ls_raw-tot_qtty
+      ac_tot      = ls_raw-ac_tot
+      price       = ls_raw-pu_tot
+      ind_carry   = ls_raw-ind_carry
+    ) TO gt_our_side.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM resolve_kalnr.
+
+  TYPES: BEGIN OF ty_matnr_werks,
+           bukrs TYPE bukrs,
+           werks TYPE werks_d,
+           matnr TYPE matnr,
+         END OF ty_matnr_werks.
+
+  DATA: lt_distinct TYPE STANDARD TABLE OF ty_matnr_werks.
+
+  LOOP AT gt_our_side INTO DATA(ls_side).
+    APPEND VALUE ty_matnr_werks( bukrs = ls_side-bukrs werks = ls_side-werks matnr = ls_side-matnr ) TO lt_distinct.
+  ENDLOOP.
+
+  SORT lt_distinct BY bukrs werks matnr.
+  DELETE ADJACENT DUPLICATES FROM lt_distinct COMPARING bukrs werks matnr.
+
+  DATA: lt_ckmlhd TYPE STANDARD TABLE OF ckmlhd.
+
+  SELECT *
+    FROM ckmlhd
+    INTO TABLE @lt_ckmlhd
+    FOR ALL ENTRIES IN @lt_distinct
+    WHERE matnr = @lt_distinct-matnr
+      AND bwkey = @lt_distinct-werks
+      AND bwtar = ''
+      AND sobkz = ''
+      AND vbeln = ''
+      AND posnr = '000000'
+      AND pspnr = '00000000'.
+
+  LOOP AT lt_distinct INTO DATA(ls_distinct).
+
+    READ TABLE lt_ckmlhd INTO DATA(ls_ckmlhd)
+      WITH KEY matnr = ls_distinct-matnr bwkey = ls_distinct-werks.
+
+    IF sy-subrc = 0.
+      APPEND VALUE ty_kalnr_map(
+        bukrs = ls_distinct-bukrs
+        werks = ls_distinct-werks
+        matnr = ls_distinct-matnr
+        kalnr = ls_ckmlhd-kalnr
+      ) TO gt_kalnr.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM fetch_ckm_values.
+
+  CHECK gt_kalnr[] IS NOT INITIAL.
+
+  TYPES: BEGIN OF ty_kalnr_period,
+           kalnr       TYPE ckmlhd-kalnr,
+           bdatj_query TYPE ckmlpp-bdatj,
+           poper_query TYPE ckmlpp-poper,
+         END OF ty_kalnr_period.
+
+  DATA: lt_kalnr_period TYPE STANDARD TABLE OF ty_kalnr_period.
+
+  LOOP AT gt_our_side INTO DATA(ls_side).
+
+    READ TABLE gt_kalnr INTO DATA(ls_kalnr)
+      WITH KEY bukrs = ls_side-bukrs werks = ls_side-werks matnr = ls_side-matnr.
+
+    CHECK sy-subrc = 0.
+
+    DATA: lv_bdatj_query TYPE ckmlpp-bdatj,
+          lv_poper_query TYPE ckmlpp-poper.
+
+    lv_bdatj_query = ls_side-bdatj.
+    lv_poper_query = ls_side-poper.
+
+    PERFORM increment_bdatj_poper CHANGING lv_bdatj_query lv_poper_query.
+
+    APPEND VALUE ty_kalnr_period(
+      kalnr       = ls_kalnr-kalnr
+      bdatj_query = lv_bdatj_query
+      poper_query = lv_poper_query
+    ) TO lt_kalnr_period.
+
+  ENDLOOP.
+
+  SORT lt_kalnr_period BY kalnr bdatj_query poper_query.
+  DELETE ADJACENT DUPLICATES FROM lt_kalnr_period COMPARING kalnr bdatj_query poper_query.
+
+  CHECK lt_kalnr_period[] IS NOT INITIAL.
+
+  DATA: lt_pp TYPE STANDARD TABLE OF ckmlpp,
+        lt_cr TYPE STANDARD TABLE OF ckmlcr.
+
+  SELECT *
+    FROM ckmlpp
+    INTO TABLE @lt_pp
+    FOR ALL ENTRIES IN @lt_kalnr_period
+    WHERE kalnr  = @lt_kalnr_period-kalnr
+      AND bdatj  = @lt_kalnr_period-bdatj_query
+      AND poper  = @lt_kalnr_period-poper_query
+      AND untper = '000'.
+
+  SELECT *
+    FROM ckmlcr
+    INTO TABLE @lt_cr
+    FOR ALL ENTRIES IN @lt_kalnr_period
+    WHERE kalnr  = @lt_kalnr_period-kalnr
+      AND bdatj  = @lt_kalnr_period-bdatj_query
+      AND poper  = @lt_kalnr_period-poper_query
+      AND untper = '000'
+      AND curtp  = @p_curtp.
+
+  LOOP AT lt_kalnr_period INTO DATA(ls_kp).
+
+    DATA(ls_ckm) = VALUE ty_ckm_value( kalnr = ls_kp-kalnr bdatj = ls_kp-bdatj_query poper = ls_kp-poper_query ).
+
+    READ TABLE lt_pp INTO DATA(ls_pp)
+      WITH KEY kalnr = ls_kp-kalnr bdatj = ls_kp-bdatj_query poper = ls_kp-poper_query untper = '000'.
+    IF sy-subrc = 0.
+      ls_ckm-lbkum = ls_pp-lbkum.
+    ENDIF.
+
+    READ TABLE lt_cr INTO DATA(ls_cr)
+      WITH KEY kalnr = ls_kp-kalnr bdatj = ls_kp-bdatj_query poper = ls_kp-poper_query untper = '000' curtp = p_curtp.
+    IF sy-subrc = 0.
+
+      ls_ckm-peinh = ls_cr-peinh.
+
+      READ TABLE gt_kalnr INTO DATA(ls_kalnr_werks) WITH KEY kalnr = ls_kp-kalnr.
+
+      DATA: lv_factor TYPE i.
+      lv_factor = 1.
+
+      IF sy-subrc = 0.
+        PERFORM get_currency_factor USING ls_kalnr_werks-werks CHANGING lv_factor.
+      ENDIF.
+
+      ls_ckm-salk3 = ls_cr-salk3 * lv_factor.
+
+      " PVPRS is a price PER price unit (PEINH), not a direct unit
+      " price - it needs to be divided by PEINH to become comparable
+      " to our PU_TOT_AC.
+      IF ls_ckm-peinh <> 0.
+        ls_ckm-pvprs = ls_cr-pvprs / ls_ckm-peinh.
+      ELSE.
+        ls_ckm-pvprs = ls_cr-pvprs.
+      ENDIF.
+
+      ls_ckm-curtp = ls_cr-curtp.
+
+    ENDIF.
+
+    APPEND ls_ckm TO gt_ckm.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM increment_bdatj_poper CHANGING p_bdatj TYPE ckmlpp-bdatj
+                                     p_poper TYPE ckmlpp-poper.
+
+  IF p_poper >= '012'.
+    p_poper = '001'.
+    p_bdatj = p_bdatj + 1.
+  ELSE.
+    p_poper = p_poper + 1.
+  ENDIF.
+
+ENDFORM.
+
+
+FORM get_currency_factor USING    p_werks  TYPE werks_d
+                          CHANGING p_factor TYPE i.
+
+  READ TABLE gt_factor_cache INTO DATA(ls_cache) WITH KEY werks = p_werks.
+
+  IF sy-subrc = 0.
+    p_factor = ls_cache-factor.
+    RETURN.
+  ENDIF.
+
+  DATA: lv_bukrs   TYPE bukrs,
+        lv_curkey  TYPE waers,
+        lv_currdec TYPE currdec.
+
+  SELECT SINGLE bukrs
+    INTO @lv_bukrs
+    FROM t001k
+   WHERE bwkey = @p_werks.
+
+  SELECT SINGLE waers
+    INTO @lv_curkey
+    FROM t001
+   WHERE bukrs = @lv_bukrs.
+
+  SELECT SINGLE currdec
+    INTO @lv_currdec
+    FROM tcurx
+   WHERE currkey = @lv_curkey.
+
+  IF sy-subrc IS NOT INITIAL.
+    p_factor = 1.
+  ELSE.
+    IF lv_currdec = 0.
+      p_factor = 100.
+    ELSE.
+      p_factor = 1.
+    ENDIF.
+  ENDIF.
+
+  APPEND VALUE ty_factor_cache( werks = p_werks factor = p_factor ) TO gt_factor_cache.
+
+ENDFORM.
+
+
+FORM compare_and_build_result.
+
+  DATA: lv_bdatj_lookup TYPE ckmlpp-bdatj,
+        lv_poper_lookup TYPE ckmlpp-poper,
+        lv_qtty_try     TYPE acdoca-rmsl,
+        lv_val_try      TYPE wrbtr,
+        lv_price_try    TYPE ckmlcr-pvprs,
+        lv_curtp_try    TYPE ckmlcr-curtp,
+        lv_try_found    TYPE abap_bool,
+        lv_zero_suspect TYPE abap_bool.
+
+  LOOP AT gt_our_side INTO DATA(ls_side).
+
+    APPEND INITIAL LINE TO gt_result ASSIGNING FIELD-SYMBOL(<fs_res>).
+
+    <fs_res>-bukrs       = ls_side-bukrs.
+    <fs_res>-werks       = ls_side-werks.
+    <fs_res>-matnr       = ls_side-matnr.
+    <fs_res>-fiscyearper = ls_side-fiscyearper.
+    <fs_res>-timestamp   = ls_side-timestamp.
+    <fs_res>-qtty_new    = ls_side-tot_qtty.
+    <fs_res>-val_new     = ls_side-ac_tot.
+    <fs_res>-price_new   = ls_side-price.
+
+    IF ls_side-ind_carry = abap_true.
+
+      " Carry-forward line (period with no movement, balance repeated
+      " from the previous period) - does not represent a real
+      " transaction, it makes no sense to validate it against the
+      " Material Ledger. This is not an error.
+      <fs_res>-status_icon = icon_led_inactive.
+      <fs_res>-status_txt  = 'CARRY'.
+      gv_total_carry = gv_total_carry + 1.
+      CONTINUE.
+
+    ENDIF.
+
+    CLEAR: lv_try_found, lv_zero_suspect.
+
+    READ TABLE gt_kalnr INTO DATA(ls_kalnr)
+      WITH KEY bukrs = ls_side-bukrs werks = ls_side-werks matnr = ls_side-matnr.
+
+    IF sy-subrc = 0.
+
+      CLEAR: lv_bdatj_lookup, lv_poper_lookup, lv_qtty_try, lv_val_try, lv_price_try, lv_curtp_try.
+
+      lv_bdatj_lookup = ls_side-bdatj.
+      lv_poper_lookup = ls_side-poper.
+
+      PERFORM increment_bdatj_poper CHANGING lv_bdatj_lookup lv_poper_lookup.
+
+      READ TABLE gt_ckm INTO DATA(ls_ckm)
+        WITH KEY kalnr = ls_kalnr-kalnr bdatj = lv_bdatj_lookup poper = lv_poper_lookup.
+
+      IF sy-subrc = 0.
+
+        IF ls_ckm-lbkum = 0 AND ls_ckm-salk3 = 0.
+          " Zero can be a real balance or an empty row (ML did not
+          " close) - always suspicious, regardless of the scope/period
+          " run (the suspicion cannot depend on how many periods you
+          " chose to run together).
+          lv_zero_suspect = abap_true.
+        ELSE.
+          lv_qtty_try  = ls_ckm-lbkum.
+          lv_val_try   = ls_ckm-salk3.
+          lv_price_try = ls_ckm-pvprs.
+          lv_curtp_try = ls_ckm-curtp.
+          lv_try_found = abap_true.
+        ENDIF.
+
+      ENDIF.
+
+      IF lv_try_found = abap_true.
+        <fs_res>-qtty_ckm  = lv_qtty_try.
+        <fs_res>-val_ckm   = lv_val_try.
+        <fs_res>-price_ckm = lv_price_try.
+        <fs_res>-ckm_curtp = lv_curtp_try.
+        <fs_res>-ckm_found = abap_true.
+        <fs_res>-ckm_level = 'EXACT'.
+      ELSE.
+        PERFORM fetch_latest_known_ckm USING ls_kalnr-kalnr CHANGING <fs_res>.
+      ENDIF.
+
+    ENDIF.
+
+    <fs_res>-diff_qtty  = <fs_res>-qtty_new  - <fs_res>-qtty_ckm.
+    <fs_res>-diff_val   = <fs_res>-val_new   - <fs_res>-val_ckm.
+    <fs_res>-diff_price = <fs_res>-price_new - <fs_res>-price_ckm.
+
+    IF <fs_res>-ckm_found = abap_false.
+
+      " No data found anywhere (neither +1, nor the last-known
+      " fallback) - it can't be validated, but it still tries to
+      " explain it via reconciliation before giving up entirely.
+      PERFORM reconcile_extemporaneous CHANGING <fs_res>.
+
+      IF <fs_res>-last_doc_val <> 0 AND abs( <fs_res>-diff_val - <fs_res>-last_doc_val ) <= gc_reconcile_tol.
+        <fs_res>-status_icon = icon_led_green.
+        <fs_res>-status_txt  = 'MATCH'.
+        gv_total_match = gv_total_match + 1.
+      ELSE.
+        <fs_res>-status_icon = icon_led_yellow.
+        <fs_res>-status_txt  = 'NO_CKM'.
+        gv_total_no_ckm = gv_total_no_ckm + 1.
+      ENDIF.
+
+      CONTINUE.
+
+    ENDIF.
+
+    IF p_dqtty = 'X' AND <fs_res>-qtty_new <> <fs_res>-qtty_ckm.
+      PERFORM add_cell_color USING 'QTTY_NEW' CHANGING <fs_res>-cellcolor.
+      PERFORM add_cell_color USING 'QTTY_CKM' CHANGING <fs_res>-cellcolor.
+      PERFORM add_cell_color USING 'DIFF_QTTY' CHANGING <fs_res>-cellcolor.
+    ENDIF.
+
+    IF p_dval = 'X' AND <fs_res>-val_new <> <fs_res>-val_ckm.
+      PERFORM add_cell_color USING 'VAL_NEW' CHANGING <fs_res>-cellcolor.
+      PERFORM add_cell_color USING 'VAL_CKM' CHANGING <fs_res>-cellcolor.
+      PERFORM add_cell_color USING 'DIFF_VAL' CHANGING <fs_res>-cellcolor.
+    ENDIF.
+
+    IF p_dprice = 'X' AND <fs_res>-price_new <> <fs_res>-price_ckm.
+      PERFORM add_cell_color USING 'PRICE_NEW' CHANGING <fs_res>-cellcolor.
+      PERFORM add_cell_color USING 'PRICE_CKM' CHANGING <fs_res>-cellcolor.
+      PERFORM add_cell_color USING 'DIFF_PRICE' CHANGING <fs_res>-cellcolor.
+    ENDIF.
+
+    IF <fs_res>-cellcolor[] IS NOT INITIAL.
+
+      " Divergence found - before marking it as a real error, tries
+      " to explain it via reconciliation (an out-of-period posting).
+      PERFORM reconcile_extemporaneous CHANGING <fs_res>.
+
+      IF <fs_res>-last_doc_val <> 0 AND abs( <fs_res>-diff_val - <fs_res>-last_doc_val ) <= gc_reconcile_tol.
+
+        CLEAR <fs_res>-cellcolor[].
+        <fs_res>-status_icon = icon_led_green.
+        <fs_res>-status_txt  = 'MATCH'.
+        gv_total_match = gv_total_match + 1.
+
+      ELSE.
+        <fs_res>-status_icon = icon_led_red.
+        <fs_res>-status_txt  = 'DIFF'.
+        gv_total_diff = gv_total_diff + 1.
+      ENDIF.
+
+    ELSE.
+      <fs_res>-status_icon = icon_led_green.
+      <fs_res>-status_txt  = 'MATCH'.
+      gv_total_match = gv_total_match + 1.
+    ENDIF.
+
+  ENDLOOP.
+
+  SORT gt_result BY bukrs werks matnr fiscyearper.
+
+ENDFORM.
+
+
+FORM reconcile_extemporaneous CHANGING cs_result TYPE ty_result.
+
+  PERFORM reconcile_snapshot_match CHANGING cs_result.
+
+  IF abs( cs_result-last_doc_val - cs_result-diff_val ) > gc_reconcile_tol.
+
+    PERFORM reconcile_tail_documents
+      USING    cs_result-bukrs cs_result-werks cs_result-matnr cs_result-fiscyearper cs_result-diff_val
+      CHANGING cs_result-last_doc_val.
+
+  ENDIF.
+
+  IF abs( cs_result-last_doc_val - cs_result-diff_val ) > gc_reconcile_tol.
+
+    PERFORM reconcile_next_period_entry
+      USING    cs_result-bukrs cs_result-werks cs_result-matnr cs_result-fiscyearper
+      CHANGING cs_result-last_doc_val.
+
+  ENDIF.
+
+  IF abs( cs_result-last_doc_val - cs_result-diff_val ) > gc_reconcile_tol.
+
+    PERFORM reconcile_currency_mismatch CHANGING cs_result.
+
+  ENDIF.
+
+  " Fourth attempt - the previous ones did not explain the
+  " difference. It does not try to "prove" a value (documents that
+  " were never captured never went through the engine's
+  " classification - we have no way to calculate their value with
+  " confidence). It only diagnoses: is there a document in ACDOCA
+  " that never reached Y0000CO_COGS? If so, it warns - the fix is
+  " to reprocess the period, not to reconcile.
+  IF abs( cs_result-last_doc_val - cs_result-diff_val ) > gc_reconcile_tol.
+
+    PERFORM detect_source_gap CHANGING cs_result.
+
+  ENDIF.
+
+ENDFORM.
+
+
+FORM reconcile_snapshot_match CHANGING cs_result TYPE ty_result.
+
+  " We don't know the exact moment the Material Ledger "snapshotted"
+  " the closing. Instead of trying to prove the difference by summing
+  " documents, it walks through the IT documents (from most recent to
+  " oldest) and checks whether the balance ALREADY RECORDED at that
+  " point (TOT_QTTY/AC_TOT - the amount accumulated up to that
+  " document, with nothing to recalculate) matches exactly what
+  " CKM3N shows. If it matches at some point, that's where the
+  " closing actually happened - even if documents were recorded
+  " later in our table.
+  DATA: lt_docs TYPE STANDARD TABLE OF y0000co_cogs.
+
+  SELECT *
+    FROM y0000co_cogs
+    INTO TABLE @lt_docs
+    WHERE bukrs       = @cs_result-bukrs
+      AND werks       = @cs_result-werks
+      AND matnr       = @cs_result-matnr
+      AND fiscyearper = @cs_result-fiscyearper
+      AND type        = 'IT'
+    ORDER BY timestamp DESCENDING.
+
+  LOOP AT lt_docs INTO DATA(ls_doc).
+
+    IF abs( ls_doc-tot_qtty - cs_result-qtty_ckm ) <= gc_qtty_tol
+   AND abs( ls_doc-ac_tot   - cs_result-val_ckm  ) <= gc_reconcile_tol.
+
+      " marks it as matched - forces the later check (abs(diff_val
+      " - last_doc_val) = 0) to pass, since the equality was verified
+      " directly against the recorded balance, not via a sum.
+      cs_result-last_doc_val = cs_result-diff_val.
+      cs_result-ckm_level    = 'SNAPSHOT'.
+      RETURN.
+
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM detect_source_gap CHANGING cs_result TYPE ty_result.
+
+  " documents in ACDOCA, within the scope, that do NOT exist in
+  " Y0000CO_COGS - a sign that Save ran before these documents were posted.
+  DATA: lt_gap TYPE STANDARD TABLE OF acdoca.
+
+  SELECT *
+    FROM acdoca AS a
+    INTO TABLE @lt_gap
+    WHERE a~rldnr       = '0L'
+      AND a~rbukrs      = @cs_result-bukrs
+      AND a~werks       = @cs_result-werks
+      AND a~matnr       = @cs_result-matnr
+      AND a~fiscyearper = @cs_result-fiscyearper
+      AND NOT EXISTS (
+        SELECT 1
+          FROM y0000co_cogs AS c
+         WHERE c~bukrs = a~rbukrs
+           AND c~werks = a~werks
+           AND c~matnr = a~matnr
+           AND c~belnr = a~belnr
+           AND c~gjahr = a~gjahr
+           AND c~buzei = a~buzei
+      ).
+
+  cs_result-gap_count = lines( lt_gap ).
+
+  CHECK cs_result-gap_count > 0.
+
+  cs_result-ckm_level = 'SOURCE_GAP'.
+
+  " tries to explain the difference by summing the missing documents,
+  " from most recent to oldest (same pattern as reconcile_tail_
+  " documents) - uses the raw ACDOCA TSL (currency factor applied),
+  " since these documents never went through the engine's
+  " classification (they have no GR/FR1/FR3/BSX/SER calculated).
+  DATA: lv_factor  TYPE i,
+        lv_running TYPE wrbtr.
+
+  lv_factor = 1.
+  PERFORM get_currency_factor USING cs_result-werks CHANGING lv_factor.
+
+  SORT lt_gap BY timestamp DESCENDING.
+
+  CLEAR lv_running.
+
+  LOOP AT lt_gap INTO DATA(ls_gap).
+
+    lv_running = lv_running + ( ls_gap-tsl * lv_factor ).
+
+    IF abs( lv_running - cs_result-diff_val ) <= gc_reconcile_tol.
+      cs_result-last_doc_val = lv_running.
+      RETURN.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM reconcile_currency_mismatch CHANGING cs_result TYPE ty_result.
+
+  " Documents in the period where the transaction currency (RTCUR)
+  " differs from the valuation currency (RWCUR) - the difference
+  " between TSL and WSL for these documents may explain the observed
+  " divergence.
+
+  DATA: lv_curr_diff TYPE wrbtr.
+
+  CLEAR lv_curr_diff.
+
+  SELECT SUM( a~hsl - a~wsl )
+    INTO @lv_curr_diff
+    FROM y0000co_cogs AS a
+    WHERE a~bukrs       = @cs_result-bukrs
+      AND a~werks       = @cs_result-werks
+      AND a~matnr       = @cs_result-matnr
+      AND a~fiscyearper = @cs_result-fiscyearper
+      AND a~type        = 'IT'
+      AND a~rhcur       <> a~rwcur.
+
+  IF sy-subrc <> 0 OR lv_curr_diff IS INITIAL.
+    RETURN.
+  ENDIF.
+
+  cs_result-last_doc_val = lv_curr_diff.
+
+  IF abs( lv_curr_diff - cs_result-diff_val ) <= gc_reconcile_tol.
+    cs_result-ckm_level = 'FX_DIFF'.
+  ENDIF.
+
+ENDFORM.
+
+
+FORM reconcile_next_period_entry
+  USING    p_bukrs       TYPE bukrs
+           p_werks       TYPE werks_d
+           p_matnr       TYPE matnr
+           p_fiscyearper TYPE jahrper
+  CHANGING p_total_val   TYPE wrbtr.
+
+  " Documents from the current period, but whose ACTUAL ENTRY DATE in
+  " the system (BKPF-CPUDT) only happened in the following period -
+  " the Material Ledger closes the period before these postings
+  " arrive, leaving them out of the persisted closing.
+
+  DATA: lv_year        TYPE n LENGTH 4,
+        lv_period      TYPE n LENGTH 2,
+        lv_next_year   TYPE n LENGTH 4,
+        lv_next_period TYPE n LENGTH 2,
+        lv_next_start  TYPE sy-datum.
+
+  CLEAR p_total_val.
+
+  lv_year   = p_fiscyearper(4).
+  lv_period = p_fiscyearper+5(2).
+
+  IF lv_period = '12'.
+    lv_next_year   = lv_year + 1.
+    lv_next_period = '01'.
+  ELSE.
+    lv_next_year   = lv_year.
+    lv_next_period = lv_period + 1.
+  ENDIF.
+
+  CONCATENATE lv_next_year lv_next_period '01' INTO lv_next_start.
+
+  SELECT SUM( gr + fr1 + fr3 + bsx + ser )
+    INTO @p_total_val
+    FROM y0000co_cogs AS a
+    INNER JOIN bkpf AS b
+      ON b~bukrs = a~bukrs
+     AND b~belnr = a~belnr
+     AND b~gjahr = a~gjahr
+    WHERE a~bukrs       = @p_bukrs
+      AND a~werks       = @p_werks
+      AND a~matnr       = @p_matnr
+      AND a~fiscyearper = @p_fiscyearper
+      AND a~type        = 'IT'
+      AND b~cpudt       >= @lv_next_start.
+
+  IF sy-subrc <> 0 OR p_total_val IS INITIAL.
+    CLEAR p_total_val.
+  ENDIF.
+
+ENDFORM.
+
+
+FORM reconcile_tail_documents
+  USING    p_bukrs       TYPE bukrs
+           p_werks       TYPE werks_d
+           p_matnr       TYPE matnr
+           p_fiscyearper TYPE jahrper
+           p_diff_val    TYPE wrbtr
+  CHANGING p_matched_val TYPE wrbtr.
+
+  DATA: lt_docs       TYPE STANDARD TABLE OF y0000co_cogs,
+        lv_running    TYPE wrbtr,
+        lv_last_date  TYPE sy-datum,
+        lv_doc_date   TYPE sy-datum,
+        lv_dummy_time TYPE sy-uzeit.
+
+  CLEAR p_matched_val.
+
+  SELECT *
+    FROM y0000co_cogs
+    INTO TABLE @lt_docs
+    WHERE bukrs       = @p_bukrs
+      AND werks       = @p_werks
+      AND matnr       = @p_matnr
+      AND fiscyearper = @p_fiscyearper
+      AND type        = 'IT'
+    ORDER BY timestamp DESCENDING.
+
+  CHECK lt_docs[] IS NOT INITIAL.
+
+  CLEAR: lv_running, lv_last_date.
+
+  LOOP AT lt_docs INTO DATA(ls_doc).
+
+    CONVERT TIME STAMP ls_doc-timestamp TIME ZONE sy-zonlo
+      INTO DATE lv_doc_date TIME lv_dummy_time.
+
+    IF lv_last_date IS INITIAL.
+      " first document (the most recent) - defines the "last day with
+      " movement", the natural boundary for the sum
+      lv_last_date = lv_doc_date.
+    ELSEIF lv_doc_date <> lv_last_date.
+      " moved past the last day with movement - no point continuing
+      EXIT.
+    ENDIF.
+
+    lv_running = lv_running + ls_doc-gr + ls_doc-fr1 + ls_doc-fr3 + ls_doc-bsx + ls_doc-ser.
+
+    IF abs( lv_running - p_diff_val ) <= gc_reconcile_tol.
+      p_matched_val = lv_running.
+      RETURN.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM fetch_latest_known_ckm USING    p_kalnr   TYPE ckmlhd-kalnr
+                             CHANGING cs_result TYPE ty_result.
+
+  DATA: lt_pp TYPE STANDARD TABLE OF ckmlpp,
+        lt_cr TYPE STANDARD TABLE OF ckmlcr.
+
+  SELECT *
+    FROM ckmlpp
+    INTO TABLE @lt_pp
+    UP TO 1 ROWS
+    WHERE kalnr  = @p_kalnr
+      AND untper = '000'
+    ORDER BY bdatj DESCENDING, poper DESCENDING.
+
+  READ TABLE lt_pp INTO DATA(ls_pp) INDEX 1.
+
+  CHECK sy-subrc = 0.
+
+  cs_result-qtty_ckm = ls_pp-lbkum.
+  cs_result-ckm_level = 'LAST_KNOWN'.
+
+  SELECT *
+    FROM ckmlcr
+    INTO TABLE @lt_cr
+    UP TO 1 ROWS
+    WHERE kalnr  = @p_kalnr
+      AND bdatj  = @ls_pp-bdatj
+      AND poper  = @ls_pp-poper
+      AND untper = '000'
+      AND curtp  = @p_curtp.
+
+  READ TABLE lt_cr INTO DATA(ls_cr) INDEX 1.
+
+  IF sy-subrc = 0.
+
+    DATA: lv_factor_lk TYPE i.
+    lv_factor_lk = 1.
+
+    PERFORM get_currency_factor USING cs_result-werks CHANGING lv_factor_lk.
+
+    cs_result-val_ckm  = ls_cr-salk3 * lv_factor_lk.
+    cs_result-ckm_curtp = ls_cr-curtp.
+
+    IF ls_cr-peinh <> 0.
+      cs_result-price_ckm = ls_cr-pvprs / ls_cr-peinh.
+    ELSE.
+      cs_result-price_ckm = ls_cr-pvprs.
+    ENDIF.
+
+  ENDIF.
+
+ENDFORM.
+
+
+FORM add_cell_color USING    p_fieldname   TYPE lvc_fname
+                     CHANGING ct_cellcolor TYPE lvc_t_scol.
+
+  APPEND VALUE lvc_s_scol(
+    fname     = p_fieldname
+    color-col = 6
+    color-int = 1
+    color-inv = 1
+  ) TO ct_cellcolor.
+
+ENDFORM.
+
+
+FORM save_ck3_results.
+
+  IF gt_result[] IS INITIAL.
+    WRITE: / 'Y0000CO_COGS_CK3: nothing to save - gt_result is empty.'.
+    RETURN.
+  ENDIF.
+
+  DATA(lt_filtered) = VALUE ty_result_tab( ).
+  PERFORM filter_result_display CHANGING lt_filtered.
+
+  IF lt_filtered[] IS INITIAL.
+    WRITE: / 'Y0000CO_COGS_CK3: nothing to save - no row matches the P_GREEN/P_YELLOW/P_RED/P_CARRY selection.'.
+    RETURN.
+  ENDIF.
+
+  DATA: lt_ck3 TYPE STANDARD TABLE OF y0000co_cogs_ck3,
+        lv_ts  TYPE timestamp.
+
+  GET TIME STAMP FIELD lv_ts.
+
+  LOOP AT lt_filtered INTO DATA(ls_result_save).
+
+    APPEND VALUE y0000co_cogs_ck3(
+      ck3_ts       = lv_ts
+      bukrs        = ls_result_save-bukrs
+      werks        = ls_result_save-werks
+      matnr        = ls_result_save-matnr
+      fiscyearper  = ls_result_save-fiscyearper
+      status_txt   = ls_result_save-status_txt
+      valid_lvl    = ls_result_save-ckm_level
+      qtty_new     = ls_result_save-qtty_new
+      qtty_ckm     = ls_result_save-qtty_ckm
+      diff_qtty    = ls_result_save-diff_qtty
+      val_new      = ls_result_save-val_new
+      val_ckm      = ls_result_save-val_ckm
+      diff_val     = ls_result_save-diff_val
+      price_new    = ls_result_save-price_new
+      price_ckm    = ls_result_save-price_ckm
+      diff_price   = ls_result_save-diff_price
+      curtp        = ls_result_save-ckm_curtp
+      last_doc_val = ls_result_save-last_doc_val
+      created_by   = sy-uname
+    ) TO lt_ck3.
+
+  ENDLOOP.
+
+  IF lt_ck3[] IS NOT INITIAL.
+
+    INSERT y0000co_cogs_ck3 FROM TABLE lt_ck3 ACCEPTING DUPLICATE KEYS.
+
+    IF sy-subrc = 0.
+      COMMIT WORK.
+      WRITE: / 'Y0000CO_COGS_CK3:', lines( lt_ck3 ), 'row(s) saved (ts:', lv_ts, ').'.
+    ELSE.
+      ROLLBACK WORK.
+      WRITE: / 'Y0000CO_COGS_CK3: INSERT FAILED (sy-subrc =', sy-subrc, ') - nothing saved.'.
+    ENDIF.
+
+  ENDIF.
+
+ENDFORM.
+
+
+FORM display_result.
+
+  WRITE: / 'Y0000CO_COGS vs Material Ledger (CKMLPP/CKMLCR, CURTP=10)'.
+  ULINE.
+  WRITE: / 'Match:', gv_total_match, 'Diff:', gv_total_diff, 'Not yet in Material Ledger:', gv_total_no_ckm, 'Carry-Forward (excluded):', gv_total_carry.
+  ULINE.
+
+  DATA: lt_display TYPE ty_result_tab.
+
+  PERFORM filter_result_display CHANGING lt_display.
+
+  PERFORM build_fieldcat.
+
+  gs_layout-zebra      = 'X'.
+  gs_layout-cwidth_opt = 'X'.
+  gs_layout-ctab_fname = 'CELLCOLOR'.
+
+  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY_LVC'
+    EXPORTING
+      i_default        = 'X'
+      i_save           = 'A'
+      is_layout_lvc    = gs_layout
+      it_fieldcat_lvc  = gt_fcat
+    TABLES
+      t_outtab         = lt_display.
+
+ENDFORM.
+
+
+FORM filter_result_display CHANGING ct_display TYPE ty_result_tab.
+
+  CLEAR ct_display[].
+
+  LOOP AT gt_result INTO DATA(ls_result).
+
+    CASE ls_result-status_txt.
+      WHEN 'MATCH'.
+        CHECK p_green = 'X'.
+      WHEN 'NO_CKM'.
+        CHECK p_yellow = 'X'.
+      WHEN 'DIFF'.
+        CHECK p_red = 'X'.
+      WHEN 'CARRY'.
+        CHECK p_carry = 'X'.
+    ENDCASE.
+
+    APPEND ls_result TO ct_display.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM build_fieldcat.
+
+  DATA: ls_fcat TYPE lvc_s_fcat.
+
+  CLEAR gt_fcat.
+
+  DEFINE add_fcat.
+    CLEAR ls_fcat.
+    ls_fcat-fieldname = &1.
+    ls_fcat-coltext   = &2.
+    ls_fcat-outputlen = &3.
+    APPEND ls_fcat TO gt_fcat.
+  END-OF-DEFINITION.
+
+  add_fcat: 'STATUS_ICON'  'Status'          6.
+  add_fcat: 'CKM_LEVEL'    'Validation Level' 16.
+  add_fcat: 'BUKRS'        'BUKRS'           8.
+  add_fcat: 'WERKS'        'WERKS'           8.
+  add_fcat: 'MATNR'        'MATNR'           18.
+  add_fcat: 'FISCYEARPER'  'Period'          10.
+  add_fcat: 'QTTY_NEW'     'Qtty (COGS)'     14.
+  add_fcat: 'QTTY_CKM'     'Qtty (CKM3N)'    14.
+  add_fcat: 'DIFF_QTTY'    'Diff Qtty'       14.
+  add_fcat: 'VAL_NEW'      'Value (COGS)'    16.
+  add_fcat: 'VAL_CKM'      'Value (CKM3N)'   16.
+  add_fcat: 'DIFF_VAL'     'Diff Value'      16.
+  add_fcat: 'PRICE_NEW'    'Price (COGS)'    14.
+  add_fcat: 'PRICE_CKM'    'Price (CKM3N)'   14.
+  add_fcat: 'CKM_CURTP'    'Curr. Type'      10.
+  add_fcat: 'DIFF_PRICE'   'Diff Price'      14.
+  add_fcat: 'LAST_DOC_VAL' 'Last Doc Value'  16.
+  add_fcat: 'GAP_COUNT'    'Not Captured'    12.
+
+  LOOP AT gt_fcat ASSIGNING FIELD-SYMBOL(<fs_fc>) WHERE fieldname = 'STATUS_TXT'.
+    <fs_fc>-no_out = 'X'.
+  ENDLOOP.
+
+  LOOP AT gt_fcat ASSIGNING FIELD-SYMBOL(<fs_matnr>) WHERE fieldname = 'MATNR'.
+    <fs_matnr>-ref_table = 'MARA'.
+    <fs_matnr>-ref_field = 'MATNR'.
+  ENDLOOP.
+
+ENDFORM.

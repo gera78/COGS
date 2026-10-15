@@ -1,0 +1,1399 @@
+*----------------------------------------------------------------------*
+* Description : Queue-based scheduler/dispatcher for COGS Save jobs per
+*                company and period (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_SCHED
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Manages the persisted queue (Y0000CO_COGS_QUE) that drives the COGS
+*  Save/Admin background jobs, one company+period at a time, and self-
+*  chains to the next queued item as each job finishes.
+*
+*  Used both interactively (screen with candidate-period ALV, manual
+*  Add to Queue / Start Processing / delete) and programmatically, as
+*  the shared dispatch engine reused by Y0000CO_COGS_AUTORUN.
+*
+*  Typical business use:
+*  Run by whoever manages the COGS closing schedule to add periods to
+*  the queue, monitor running/queued/errored items, and control which
+*  company+period combination runs next.
+*
+*  Main Steps
+*  1. Selection screen / ALV lists candidate company+period
+*     combinations eligible for Save
+*  2. Selected candidates are added to Y0000CO_COGS_QUE (status Q), or
+*     arrive already queued from Y0000CO_COGS_AUTORUN
+*  3. ensure_period_ready validates/advances the period status in
+*     Y0000CO_COGS_PER (Open -> Closed) and the company's period
+*     sequence before a queued item can run
+*  4. check_references_missing_local decides whether to run Build
+*     Reference Data first (CLS/CUR/AVG missing, or P_BLDREF forced
+*     via Y0000CO_COGS_QUE-BLDREF) or dispatch the Save/Admin job
+*     directly
+*  5. Job runs in background (VIA JOB); on completion, Y0000CO_COGS_
+*     ADMIN (running with P_CHAIN = 'X') self-dispatches the next
+*     queued item without needing this program open
+*  6. Monitor grid allows deleting pending (Q) items - Running (R)
+*     items are blocked from deletion to avoid orphaning a job
+*
+*  Important technical notes from development:
+*  - check_references_missing_local only checks EXISTENCE of at least
+*    one row per CLS/CUR/AVG for the company, not data freshness -
+*    stale reference data will not trigger an automatic rebuild
+*  - Y0000CO_COGS_QUE-BLDREF (added under CTASK0106530) can only force
+*    the Build+Chain path to run; it can never suppress a Build that
+*    is genuinely required
+*  - dispatch_next_from_queue_local and ensure_period_ready are called
+*    from Y0000CO_COGS_AUTORUN via PERFORM ... IN PROGRAM - signature
+*    changes here must stay backward compatible with that caller
+*----------------------------------------------------------------------*
+REPORT y0000co_cogs_sched.
+
+INCLUDE <icon>.
+
+TABLES: y0000co_cogs.
+
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-t01.
+  SELECT-OPTIONS:
+    s_bukrs  FOR y0000co_cogs-bukrs,
+    s_werks  FOR y0000co_cogs-werks,
+    s_period FOR y0000co_cogs-fiscyearper.
+  PARAMETERS:
+    p_wait   TYPE i DEFAULT 10,
+    p_valck3 AS CHECKBOX DEFAULT '',
+    p_valchk AS CHECKBOX DEFAULT '',
+    p_prcdif TYPE p DECIMALS 2 DEFAULT '1.00',
+    p_valtol TYPE p DECIMALS 2 DEFAULT '0.05'.
+SELECTION-SCREEN END OF BLOCK b01.
+
+
+SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE TEXT-t02.
+  SELECT-OPTIONS:
+    s_mbukrs FOR y0000co_cogs-bukrs.
+  PARAMETERS:
+    p_mq AS CHECKBOX DEFAULT 'X',
+    p_mr AS CHECKBOX DEFAULT 'X',
+    p_ms AS CHECKBOX DEFAULT '',
+    p_me AS CHECKBOX DEFAULT ''.
+SELECTION-SCREEN END OF BLOCK b02.
+
+TYPES: BEGIN OF ty_scope,
+         bukrs        TYPE bukrs,
+         werks        TYPE werks_d,
+         fiscyearper  TYPE jahrper,
+         record_count TYPE i,
+         status       TYPE y0000co_cogs_per-status,
+         status_txt   TYPE char20,
+         request_txt  TYPE char20,
+       END OF ty_scope.
+
+TYPES: BEGIN OF ty_monitor,
+         status_icon    TYPE icon_d,
+         bukrs          TYPE bukrs,
+         fiscyearper    TYPE jahrper,
+         jobname        TYPE tbtcjob-jobname,
+         created_at_txt TYPE char19,
+         requested_at   TYPE syst-uzeit,
+         run_status_txt TYPE char20,
+         record_count   TYPE i,
+         error_flag     TYPE char3,
+         seq_id         TYPE y0000co_cogs_que-seq_id,
+       END OF ty_monitor.
+
+TYPES: ty_scope_tab TYPE STANDARD TABLE OF ty_scope WITH DEFAULT KEY.
+
+TYPES: ty_monitor_tab TYPE STANDARD TABLE OF ty_monitor WITH DEFAULT KEY.
+
+DATA: gt_scope     TYPE STANDARD TABLE OF ty_scope,
+      gt_monitor   TYPE STANDARD TABLE OF ty_monitor.
+
+DATA: go_splitter         TYPE REF TO cl_gui_splitter_container,
+      go_container_top    TYPE REF TO cl_gui_container,
+      go_container_bottom TYPE REF TO cl_gui_container,
+      go_grid_top         TYPE REF TO cl_gui_alv_grid,
+      go_grid_bottom      TYPE REF TO cl_gui_alv_grid,
+      go_timer            TYPE REF TO cl_gui_timer,
+      go_custom_container TYPE REF TO cl_gui_custom_container.
+
+CLASS lcl_event_handler DEFINITION DEFERRED.
+
+DATA: go_handler TYPE REF TO lcl_event_handler.
+
+CLASS lcl_event_handler DEFINITION.
+
+  PUBLIC SECTION.
+
+    METHODS: on_toolbar
+      FOR EVENT toolbar OF cl_gui_alv_grid
+      IMPORTING e_object,
+
+      on_user_command
+        FOR EVENT user_command OF cl_gui_alv_grid
+        IMPORTING e_ucomm,
+
+      on_toolbar_bottom
+        FOR EVENT toolbar OF cl_gui_alv_grid
+        IMPORTING e_object,
+
+      on_user_command_bottom
+        FOR EVENT user_command OF cl_gui_alv_grid
+        IMPORTING e_ucomm,
+
+      on_timer_finished
+        FOR EVENT finished OF cl_gui_timer.
+
+ENDCLASS.
+
+CLASS lcl_event_handler IMPLEMENTATION.
+
+  METHOD on_toolbar.
+
+    DATA: ls_toolbar TYPE stb_button.
+
+    CLEAR ls_toolbar.
+    ls_toolbar-butn_type = 3.
+    APPEND ls_toolbar TO e_object->mt_toolbar.
+
+    CLEAR ls_toolbar.
+    ls_toolbar-function  = 'ADD_QUEUE'.
+    ls_toolbar-icon      = icon_insert_row.
+    ls_toolbar-text      = 'Add to Queue'.
+    ls_toolbar-quickinfo = 'Add selected lines to the processing queue, in order'.
+    APPEND ls_toolbar TO e_object->mt_toolbar.
+
+    CLEAR ls_toolbar.
+    ls_toolbar-function  = 'START_QUEUE'.
+    ls_toolbar-icon      = icon_execute_object.
+    ls_toolbar-text      = 'Start Processing'.
+    ls_toolbar-quickinfo = 'Start the chain - it keeps running in background even if this screen is closed'.
+    APPEND ls_toolbar TO e_object->mt_toolbar.
+
+    CLEAR ls_toolbar.
+    ls_toolbar-function  = 'REFRESH_MON'.
+    ls_toolbar-icon      = icon_refresh.
+    ls_toolbar-text      = 'Refresh'.
+    ls_toolbar-quickinfo = 'Refresh the queue status view'.
+    APPEND ls_toolbar TO e_object->mt_toolbar.
+
+  ENDMETHOD.
+
+  METHOD on_user_command.
+
+    CASE e_ucomm.
+      WHEN 'ADD_QUEUE'.
+        PERFORM confirm_and_queue.
+      WHEN 'START_QUEUE'.
+        PERFORM start_processing.
+      WHEN 'REFRESH_MON'.
+        PERFORM refresh_monitor.
+    ENDCASE.
+
+  ENDMETHOD.
+
+  METHOD on_toolbar_bottom.
+
+    DATA: ls_toolbar TYPE stb_button.
+
+    CLEAR ls_toolbar.
+    ls_toolbar-butn_type = 3.
+    APPEND ls_toolbar TO e_object->mt_toolbar.
+
+    CLEAR ls_toolbar.
+    ls_toolbar-function  = 'DELETE_QUEUE'.
+    ls_toolbar-icon      = icon_delete_row.
+    ls_toolbar-text      = 'Delete from Queue'.
+    ls_toolbar-quickinfo = 'Delete selected lines from Y0000CO_COGS_QUE (not allowed while Running)'.
+    APPEND ls_toolbar TO e_object->mt_toolbar.
+
+  ENDMETHOD.
+
+  METHOD on_user_command_bottom.
+
+    CASE e_ucomm.
+      WHEN 'DELETE_QUEUE'.
+        PERFORM confirm_and_delete_queue.
+    ENDCASE.
+
+  ENDMETHOD.
+
+  METHOD on_timer_finished.
+
+    PERFORM refresh_monitor.
+
+    IF go_timer IS BOUND.
+      go_timer->run( ).
+      cl_gui_cfw=>flush( ).
+    ENDIF.
+
+  ENDMETHOD.
+
+ENDCLASS.
+
+*---------------------------------------------------------------------*
+* START-OF-SELECTION
+*---------------------------------------------------------------------*
+START-OF-SELECTION.
+
+  PERFORM fetch_scope_data.
+
+  IF gt_scope[] IS INITIAL.
+    MESSAGE 'No ACDOCA data found for the given scope' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  CALL SCREEN 0100.
+
+
+*&---------------------------------------------------------------------*
+*& PBO / PAI
+*&---------------------------------------------------------------------*
+MODULE status_0100 OUTPUT.
+
+  SET PF-STATUS 'ZSCHED'.
+  SET TITLEBAR 'T0100'.
+
+  IF go_splitter IS NOT BOUND.
+    PERFORM build_screen_layout.
+  ENDIF.
+
+ENDMODULE.
+
+MODULE user_command_0100 INPUT.
+
+  CASE sy-ucomm.
+    WHEN 'BACK' OR 'EXIT' OR 'CANC' OR 'CANCEL' OR '&F03' OR '&F12' OR '&F15'.
+
+      IF go_timer IS BOUND.
+        go_timer->cancel( ).
+      ENDIF.
+
+      LEAVE TO SCREEN 0.
+
+  ENDCASE.
+
+ENDMODULE.
+
+
+*&---------------------------------------------------------------------*
+*& FORM build_screen_layout
+*&---------------------------------------------------------------------*
+FORM build_screen_layout.
+
+  CREATE OBJECT go_custom_container
+    EXPORTING
+      container_name = 'CC_MAIN'.
+
+  CREATE OBJECT go_splitter
+    EXPORTING
+      parent  = go_custom_container
+      rows    = 1
+      columns = 2.
+
+  go_splitter->set_column_width( id = 1 width = 40 ).
+
+  go_container_top    = go_splitter->get_container( row = 1 column = 1 ).
+  go_container_bottom = go_splitter->get_container( row = 1 column = 2 ).
+
+  CREATE OBJECT go_grid_top
+    EXPORTING
+      i_parent = go_container_top.
+
+  CREATE OBJECT go_grid_bottom
+    EXPORTING
+      i_parent = go_container_bottom.
+
+  CREATE OBJECT go_handler.
+  CREATE OBJECT go_timer.
+
+  SET HANDLER go_handler->on_toolbar             FOR go_grid_top.
+  SET HANDLER go_handler->on_user_command        FOR go_grid_top.
+  SET HANDLER go_handler->on_toolbar_bottom      FOR go_grid_bottom.
+  SET HANDLER go_handler->on_user_command_bottom FOR go_grid_bottom.
+  SET HANDLER go_handler->on_timer_finished      FOR go_timer.
+
+  PERFORM display_scope_grid.
+  PERFORM display_monitor_grid.
+  PERFORM refresh_monitor.
+
+  go_timer->interval = p_wait.
+  go_timer->run( ).
+
+  cl_gui_cfw=>flush( ).
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM fetch_scope_data
+*&---------------------------------------------------------------------*
+FORM fetch_scope_data.
+
+  TYPES: BEGIN OF ty_per_status,
+           bukrs       TYPE bukrs,
+           fiscyearper TYPE jahrper,
+           status      TYPE y0000co_cogs_per-status,
+         END OF ty_per_status.
+
+  DATA: lt_per          TYPE STANDARD TABLE OF ty_per_status,
+        gt_blart_delete TYPE RANGE OF acdoca-blart.
+
+  gt_blart_delete = VALUE #(
+    ( sign = 'I' option = 'EQ' low = 'EG' )
+    ( sign = 'I' option = 'EQ' low = 'ER' )
+    ( sign = 'I' option = 'EQ' low = 'FD' )
+    ( sign = 'I' option = 'EQ' low = 'IV' )
+    ( sign = 'I' option = 'EQ' low = 'IW' )
+    ( sign = 'I' option = 'EQ' low = 'KR' )
+    ( sign = 'I' option = 'EQ' low = 'RV' )
+    ( sign = 'I' option = 'EQ' low = 'SC' )
+    ( sign = 'I' option = 'EQ' low = 'SD' )
+    ( sign = 'I' option = 'EQ' low = 'Z3' )
+    ( sign = 'I' option = 'EQ' low = 'NR' )
+    ( sign = 'I' option = 'EQ' low = 'NG' )
+    ( sign = 'I' option = 'EQ' low = 'SA' )
+  ).
+
+  SELECT rbukrs AS bukrs, werks, fiscyearper, COUNT(*) AS record_count
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @gt_scope
+    WHERE rldnr       = '0L'
+      AND rbukrs      IN @s_bukrs
+      AND werks       IN @s_werks
+      AND werks       <> ''
+      AND matnr       <> ''
+      AND fiscyearper IN @s_period
+      AND blart       NOT IN @gt_blart_delete
+    GROUP BY rbukrs, werks, fiscyearper
+    ORDER BY rbukrs, fiscyearper, werks.
+
+  SELECT bukrs, fiscyearper, status
+    FROM y0000co_cogs_per
+    INTO TABLE @lt_per
+    WHERE bukrs       IN @s_bukrs
+      AND fiscyearper IN @s_period.
+
+  LOOP AT gt_scope ASSIGNING FIELD-SYMBOL(<fs_scope>).
+
+    READ TABLE lt_per INTO DATA(ls_per)
+      WITH KEY bukrs = <fs_scope>-bukrs fiscyearper = <fs_scope>-fiscyearper.
+
+    IF sy-subrc = 0.
+      <fs_scope>-status = ls_per-status.
+    ELSE.
+      <fs_scope>-status = ''.
+    ENDIF.
+
+    PERFORM fill_status_text CHANGING <fs_scope>.
+
+    IF <fs_scope>-request_txt IS INITIAL.
+      <fs_scope>-request_txt = '-'.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM fill_status_text CHANGING cs_scope TYPE ty_scope.
+
+  CASE cs_scope-status.
+    WHEN 'O'. cs_scope-status_txt = 'Open'.
+    WHEN 'C'. cs_scope-status_txt = 'Closed'.
+    WHEN 'S'. cs_scope-status_txt = 'Saved'.
+    WHEN OTHERS. cs_scope-status_txt = 'Not Registered'.
+  ENDCASE.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM display_scope_grid
+*&---------------------------------------------------------------------*
+FORM display_scope_grid.
+
+  DATA: lt_fcat   TYPE lvc_t_fcat,
+        ls_layout TYPE lvc_s_layo.
+
+  PERFORM build_scope_fieldcat CHANGING lt_fcat.
+
+  ls_layout-zebra      = 'X'.
+  ls_layout-cwidth_opt = 'X'.
+  ls_layout-sel_mode   = 'A'.
+
+  go_grid_top->set_table_for_first_display(
+    EXPORTING
+      is_layout       = ls_layout
+    CHANGING
+      it_outtab       = gt_scope
+      it_fieldcatalog = lt_fcat
+  ).
+
+ENDFORM.
+
+
+FORM build_scope_fieldcat CHANGING ct_fcat TYPE lvc_t_fcat.
+
+  DATA: ls_fcat TYPE lvc_s_fcat.
+
+  CLEAR ct_fcat.
+
+  DEFINE add_fcat.
+    CLEAR ls_fcat.
+    ls_fcat-fieldname = &1.
+    ls_fcat-coltext   = &2.
+    ls_fcat-outputlen = &3.
+    APPEND ls_fcat TO ct_fcat.
+  END-OF-DEFINITION.
+
+  add_fcat: 'BUKRS'        'CCode'           10.
+  add_fcat: 'WERKS'        'Plant'           10.
+  add_fcat: 'FISCYEARPER'  'Period/Year'     12.
+  add_fcat: 'RECORD_COUNT' 'Qtt Rec'         15.
+  add_fcat: 'STATUS_TXT'   'Period Status'   15.
+  add_fcat: 'REQUEST_TXT'  'Request'         15.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM display_monitor_grid
+*&---------------------------------------------------------------------*
+FORM display_monitor_grid.
+
+  DATA: lt_fcat   TYPE lvc_t_fcat,
+        ls_layout TYPE lvc_s_layo.
+
+  PERFORM build_monitor_fieldcat CHANGING lt_fcat.
+
+  ls_layout-zebra      = 'X'.
+  ls_layout-cwidth_opt = 'X'.
+  ls_layout-sel_mode   = 'A'.
+
+  go_grid_bottom->set_table_for_first_display(
+    EXPORTING
+      is_layout       = ls_layout
+    CHANGING
+      it_outtab       = gt_monitor
+      it_fieldcatalog = lt_fcat
+  ).
+
+ENDFORM.
+
+
+FORM build_monitor_fieldcat CHANGING ct_fcat TYPE lvc_t_fcat.
+
+  DATA: ls_fcat TYPE lvc_s_fcat.
+
+  CLEAR ct_fcat.
+
+  DEFINE add_fcat.
+    CLEAR ls_fcat.
+    ls_fcat-fieldname = &1.
+    ls_fcat-coltext   = &2.
+    ls_fcat-outputlen = &3.
+    APPEND ls_fcat TO ct_fcat.
+  END-OF-DEFINITION.
+
+  add_fcat: 'STATUS_ICON'     'Status'      6.
+  add_fcat: 'BUKRS'          'CCode'         8.
+  add_fcat: 'FISCYEARPER'    'Period/Year'   12.
+  add_fcat: 'CREATED_AT_TXT' 'Created At'    17.
+  add_fcat: 'REQUESTED_AT'   'Requested At'  12.
+  add_fcat: 'RUN_STATUS_TXT' 'Status'        15.
+  add_fcat: 'RECORD_COUNT'   'Records'       10.
+  add_fcat: 'ERROR_FLAG'     'Error'         8.
+  add_fcat: 'JOBNAME'        'Job'           22.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM confirm_and_queue
+*&---------------------------------------------------------------------*
+FORM confirm_and_queue.
+
+  DATA: lt_row_indices TYPE lvc_t_row,
+        lt_selected    TYPE ty_scope_tab,
+        lv_answer      TYPE char1.
+
+  go_grid_top->get_selected_rows( IMPORTING et_index_rows = lt_row_indices ).
+
+  IF lt_row_indices[] IS INITIAL.
+    MESSAGE 'Select at least one line to add to the queue' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_row_indices INTO DATA(ls_row_index).
+    READ TABLE gt_scope INTO DATA(ls_scope) INDEX ls_row_index-index.
+    IF sy-subrc = 0.
+      APPEND ls_scope TO lt_selected.
+    ENDIF.
+  ENDLOOP.
+
+  IF lt_selected[] IS INITIAL.
+    MESSAGE 'Select at least one line to add to the queue' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'POPUP_TO_CONFIRM'
+    EXPORTING
+      titlebar      = 'Confirm Queue'
+      text_question = |Add { lines( lt_selected ) } selected line(s) to the processing queue?|
+    IMPORTING
+      answer        = lv_answer.
+
+  CHECK lv_answer = '1'.
+
+  PERFORM add_selected_to_queue USING lt_selected.
+  PERFORM refresh_monitor.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM add_selected_to_queue
+*&---------------------------------------------------------------------*
+*& Writes to the persisted queue (Y0000CO_COGS_QUE). One BUKRS+PERIOD
+*& group per entry - if the same group is already pending (Queued) or
+*& stuck running (Running), it is not duplicated. Plants selected within
+*& the same BUKRS+PERIOD become a single entry (the chain always
+*& processes the whole company for that period, by design).
+*&---------------------------------------------------------------------*
+FORM add_selected_to_queue USING pt_selected TYPE ty_scope_tab.
+
+  DATA: lv_added   TYPE i,
+        lv_skipped TYPE i,
+        lv_failed  TYPE i,
+        lv_exists  TYPE abap_bool,
+        lt_sorted  TYPE ty_scope_tab.
+
+  lt_sorted = pt_selected.
+  SORT lt_sorted BY bukrs fiscyearper werks.
+
+  LOOP AT lt_sorted INTO DATA(ls_sel).
+
+    CLEAR lv_exists.
+
+    SELECT SINGLE @abap_true
+      FROM y0000co_cogs_que
+      INTO @lv_exists
+      WHERE bukrs       = @ls_sel-bukrs
+        AND fiscyearper = @ls_sel-fiscyearper
+        AND ( status = 'Q' OR status = 'R' ).
+
+    IF lv_exists = abap_true.
+      lv_skipped = lv_skipped + 1.
+      CONTINUE.
+    ENDIF.
+
+    SELECT SINGLE MAX( seq_id )
+      FROM y0000co_cogs_que
+      INTO @DATA(lv_max_seq).
+
+    DATA(lv_next_seq) = lv_max_seq + 1.
+
+    DATA(ls_new_queue) = VALUE y0000co_cogs_que(
+      seq_id      = lv_next_seq
+      bukrs       = ls_sel-bukrs
+      fiscyearper = ls_sel-fiscyearper
+      status      = 'Q'
+      valckm3     = p_valck3
+      valcheck    = p_valchk
+      prcdif      = p_prcdif
+      valtol      = p_valtol
+    ).
+
+    GET TIME STAMP FIELD ls_new_queue-created_at.
+
+    INSERT y0000co_cogs_que FROM ls_new_queue.
+
+    IF sy-subrc = 0.
+      lv_added = lv_added + 1.
+      COMMIT WORK.
+    ELSE.
+      lv_failed = lv_failed + 1.
+      ROLLBACK WORK.
+    ENDIF.
+
+  ENDLOOP.
+
+  MESSAGE |Added: { lv_added } | && |Skipped (already queued): { lv_skipped } | && |Failed: { lv_failed }| TYPE 'S'.
+
+ENDFORM.
+
+
+FORM add_selected_to_queue_old USING pt_selected TYPE ty_scope_tab.
+
+  DATA: lv_added   TYPE i,
+        lv_skipped TYPE i,
+        lv_failed  TYPE i,
+        lv_exists  TYPE abap_bool,
+        lt_sorted  TYPE ty_scope_tab.
+
+  lt_sorted = pt_selected.
+  SORT lt_sorted BY bukrs fiscyearper werks.
+
+  LOOP AT lt_sorted INTO DATA(ls_sel).
+
+    CLEAR lv_exists.
+
+    SELECT SINGLE @abap_true
+      FROM y0000co_cogs_que
+      INTO @lv_exists
+      WHERE bukrs       = @ls_sel-bukrs
+        AND fiscyearper = @ls_sel-fiscyearper
+        AND ( status = 'Q' OR status = 'R' ).
+
+    IF lv_exists = abap_true.
+      lv_skipped = lv_skipped + 1.
+      CONTINUE.
+    ENDIF.
+
+    SELECT SINGLE MAX( seq_id )
+      FROM y0000co_cogs_que
+      INTO @DATA(lv_max_seq).
+
+    DATA(lv_next_seq) = lv_max_seq + 1.
+
+    DATA(ls_new_queue) = VALUE y0000co_cogs_que(
+      seq_id      = lv_next_seq
+      bukrs       = ls_sel-bukrs
+      fiscyearper = ls_sel-fiscyearper
+      status      = 'Q'
+      valckm3     = p_valck3
+    ).
+
+    GET TIME STAMP FIELD ls_new_queue-created_at.
+
+    INSERT y0000co_cogs_que FROM ls_new_queue.
+
+    IF sy-subrc = 0.
+      lv_added = lv_added + 1.
+      COMMIT WORK.
+    ELSE.
+      lv_failed = lv_failed + 1.
+      ROLLBACK WORK.
+    ENDIF.
+
+  ENDLOOP.
+
+  MESSAGE |Added: { lv_added } | && |Skipped (already queued): { lv_skipped } | && |Failed: { lv_failed }| TYPE 'S'.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM confirm_and_delete_queue
+*&---------------------------------------------------------------------*
+*& Deletes the selected rows from the persisted queue (Y0000CO_COGS_QUE)
+*& in the right-hand grid (monitor). Blocks rows with 'Running' status
+*& (R) - deleting a run in progress would leave the background job
+*& orphaned, with no way to signal error/completion back to the queue.
+*& "Full Period" mode rows (legacy, without SEQ_ID - not a real _QUE
+*& record) are also ignored.
+*&---------------------------------------------------------------------*
+FORM confirm_and_delete_queue.
+
+  DATA: lt_row_indices TYPE lvc_t_row,
+        lt_selected    TYPE ty_monitor_tab,
+        lv_skipped_run TYPE i,
+        lv_skipped_na  TYPE i,
+        lv_answer      TYPE char1.
+
+  go_grid_bottom->get_selected_rows( IMPORTING et_index_rows = lt_row_indices ).
+
+  IF lt_row_indices[] IS INITIAL.
+    MESSAGE 'Select at least one line to delete' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_row_indices INTO DATA(ls_row_index).
+
+    READ TABLE gt_monitor INTO DATA(ls_mon) INDEX ls_row_index-index.
+    CHECK sy-subrc = 0.
+
+    IF ls_mon-seq_id IS INITIAL.
+      lv_skipped_na = lv_skipped_na + 1.
+      CONTINUE.
+    ENDIF.
+
+    IF ls_mon-run_status_txt = 'Running'.
+      lv_skipped_run = lv_skipped_run + 1.
+      CONTINUE.
+    ENDIF.
+
+    APPEND ls_mon TO lt_selected.
+
+  ENDLOOP.
+
+  IF lt_selected[] IS INITIAL.
+    MESSAGE |Nothing to delete - { lv_skipped_run } running, { lv_skipped_na } not deletable| TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'POPUP_TO_CONFIRM'
+    EXPORTING
+      titlebar      = 'Confirm Delete'
+      text_question = |Delete { lines( lt_selected ) } selected line(s) from the queue? This cannot be undone.|
+    IMPORTING
+      answer        = lv_answer.
+
+  CHECK lv_answer = '1'.
+
+  PERFORM delete_queue_entries USING lt_selected.
+
+  DATA(lv_msg) = |Deleted: { lines( lt_selected ) }|.
+
+  IF lv_skipped_run > 0.
+    lv_msg = lv_msg && | - skipped (running): { lv_skipped_run }|.
+  ENDIF.
+
+  IF lv_skipped_na > 0.
+    lv_msg = lv_msg && | - not deletable: { lv_skipped_na }|.
+  ENDIF.
+
+  MESSAGE lv_msg TYPE 'S'.
+
+  PERFORM refresh_monitor.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM delete_queue_entries
+*&---------------------------------------------------------------------*
+*& 1 single DELETE via range table - regardless of how many rows are
+*& selected, it is always 1 database access. The RANGE is built INSIDE
+*& this form, not received as a parameter - "TYPE RANGE OF x" does not
+*& work directly in a FORM signature (raises a parameter count error),
+*& only inside the body of the form.
+*&---------------------------------------------------------------------*
+FORM delete_queue_entries USING pt_selected TYPE ty_monitor_tab.
+
+  TYPES: ty_seq_range TYPE RANGE OF y0000co_cogs_que-seq_id.
+
+  DATA: lr_seq_id TYPE ty_seq_range.
+
+  CHECK pt_selected[] IS NOT INITIAL.
+
+  lr_seq_id = VALUE #( FOR ls_sel IN pt_selected
+                        ( sign = 'I' option = 'EQ' low = ls_sel-seq_id ) ).
+
+  CHECK lr_seq_id[] IS NOT INITIAL.
+
+  DELETE FROM y0000co_cogs_que WHERE seq_id IN lr_seq_id.
+
+  COMMIT WORK.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM start_processing
+*&---------------------------------------------------------------------*
+*& Only kicks off the first item in the queue. From then on, each
+*& execution of Admin (running with p_chain='X') dispatches the next
+*& one on its own - the chain runs entirely in background, even without
+*& this screen open.
+*&---------------------------------------------------------------------*
+FORM start_processing.
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_que
+    INTO @DATA(lv_has_queue)
+    WHERE status = 'Q'.
+
+  IF lv_has_queue = abap_false.
+    MESSAGE 'Queue is empty - use "Add to Queue" first' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  DATA: lv_start_date TYPE sy-datum,
+        lv_start_time TYPE sy-uzeit.
+
+  " Delay popup disabled - the chain always starts immediately.
+  lv_start_date = sy-datum.
+  lv_start_time = sy-uzeit.
+
+  PERFORM dispatch_next_from_queue_local USING 0 lv_start_date lv_start_time.
+
+  MESSAGE 'Chain started. It keeps running in background even if this screen is closed.' TYPE 'S'.
+
+  PERFORM refresh_monitor.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM dispatch_next_from_queue_local
+*&---------------------------------------------------------------------*
+*& Used only to kick off the chain (called with p_current_seq = 0). From
+*& there on, F02 (dispatch_next_from_queue) keeps the chain going,
+*& called from inside the background job itself.
+*&---------------------------------------------------------------------*
+FORM dispatch_next_from_queue_local USING p_current_seq TYPE i
+                                           p_start_date  TYPE sy-datum
+                                           p_start_time  TYPE sy-uzeit.
+
+  DATA: lt_bukrs       TYPE STANDARD TABLE OF bukrs,
+        lv_dispatched  TYPE i,
+        lv_ready       TYPE abap_bool,
+        lv_busy        TYPE abap_bool,
+        lv_ref_missing TYPE abap_bool.
+
+  SELECT DISTINCT bukrs
+    FROM y0000co_cogs_que
+    INTO TABLE @lt_bukrs
+    WHERE status = 'Q'.
+
+  LOOP AT lt_bukrs INTO DATA(lv_bukrs).
+
+    CLEAR lv_busy.
+
+    SELECT SINGLE @abap_true
+      FROM y0000co_cogs_que
+      INTO @lv_busy
+      WHERE bukrs  = @lv_bukrs
+        AND status = 'R'.
+
+    IF lv_busy = abap_true.
+      CONTINUE.
+    ENDIF.
+
+    SELECT *
+      FROM y0000co_cogs_que
+      INTO TABLE @DATA(lt_candidate)
+      UP TO 1 ROWS
+      WHERE bukrs  = @lv_bukrs
+        AND status = 'Q'
+      ORDER BY seq_id ASCENDING.
+
+    READ TABLE lt_candidate INTO DATA(ls_candidate) INDEX 1.
+    CHECK sy-subrc = 0.
+
+    PERFORM ensure_period_ready USING ls_candidate-bukrs ls_candidate-fiscyearper CHANGING lv_ready.
+
+    IF lv_ready = abap_false.
+      UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = ls_candidate-seq_id.
+      COMMIT WORK.
+      CONTINUE.
+    ENDIF.
+
+    DATA(lv_started_at) = VALUE timestamp( ).
+    GET TIME STAMP FIELD lv_started_at.
+
+    UPDATE y0000co_cogs_que
+       SET status     = 'R'
+           started_at = lv_started_at
+     WHERE seq_id = ls_candidate-seq_id
+       AND status = 'Q'.
+    COMMIT WORK.
+
+    IF sy-dbcnt = 0.
+      " another concurrent call already claimed this item first -
+      " does not dispatch a duplicate job, does not count it in
+      " lv_dispatched (the OTHER call, which won the claim, already
+      " handles it)
+      CONTINUE.
+    ENDIF.
+
+    PERFORM check_references_missing_local
+      USING ls_candidate-bukrs ls_candidate-bldref
+      CHANGING lv_ref_missing.
+
+    IF lv_ref_missing = abap_true.
+      PERFORM submit_build_then_chain_local
+        USING ls_candidate-bukrs ls_candidate-seq_id p_start_date p_start_time.
+    ELSE.
+      PERFORM submit_chained_job_local
+        USING ls_candidate-bukrs ls_candidate-fiscyearper ls_candidate-seq_id p_start_date p_start_time.
+    ENDIF.
+
+    SELECT SINGLE status
+      FROM y0000co_cogs_que
+      INTO @DATA(lv_final_status)
+      WHERE seq_id = @ls_candidate-seq_id.
+
+    IF lv_final_status = 'R'.
+      lv_dispatched = lv_dispatched + 1.
+    ENDIF.
+
+  ENDLOOP.
+
+  IF lv_dispatched = 0.
+    MESSAGE 'No dispatchable item - queue is empty, or every pending company already has a chain running.' TYPE 'I'.
+  ENDIF.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM ensure_period_ready
+*&---------------------------------------------------------------------*
+FORM ensure_period_ready
+  USING    p_bukrs  TYPE bukrs
+           p_period TYPE jahrper
+  CHANGING p_ready  TYPE abap_bool.
+
+  CLEAR p_ready.
+
+  SELECT SINGLE status
+    FROM y0000co_cogs_per
+    INTO @DATA(lv_status)
+    WHERE bukrs       = @p_bukrs
+      AND fiscyearper = @p_period.
+
+  IF sy-subrc <> 0.
+
+    DATA(ls_new_per) = VALUE y0000co_cogs_per(
+      bukrs       = p_bukrs
+      fiscyearper = p_period
+      status      = 'O'
+    ).
+
+    INSERT y0000co_cogs_per FROM ls_new_per.
+
+    COMMIT WORK.
+
+    lv_status = 'O'.
+
+  ENDIF.
+
+  CASE lv_status.
+
+    WHEN 'S'.
+      p_ready = abap_false.
+
+    WHEN 'C'.
+      p_ready = abap_true.
+
+    WHEN 'O'.
+
+      DATA(lv_msg) = VALUE string( ).
+      PERFORM validate_sequence_local USING p_bukrs p_period CHANGING lv_msg.
+
+      IF lv_msg IS NOT INITIAL.
+        p_ready = abap_false.
+        RETURN.
+      ENDIF.
+
+      GET TIME STAMP FIELD DATA(lv_ts).
+
+      UPDATE y0000co_cogs_per
+        SET status    = 'C'
+            closed_by = sy-uname
+            closed_at = lv_ts
+        WHERE bukrs       = p_bukrs
+          AND fiscyearper = p_period.
+
+      COMMIT WORK.
+
+      p_ready = abap_true.
+
+    WHEN OTHERS.
+      p_ready = abap_false.
+
+  ENDCASE.
+
+ENDFORM.
+
+
+FORM validate_sequence_local
+  USING    p_bukrs  TYPE bukrs
+           p_period TYPE jahrper
+  CHANGING p_msg    TYPE string.
+
+  CLEAR p_msg.
+
+  SELECT SINGLE MAX( fiscyearper )
+    FROM y0000co_cogs_per
+    WHERE bukrs  = @p_bukrs
+      AND status = 'S'
+    INTO @DATA(lv_last_saved).
+
+  CHECK lv_last_saved IS NOT INITIAL.
+
+  DATA(lv_year)   = lv_last_saved(4).
+  DATA(lv_period) = lv_last_saved+4(3).
+
+  IF lv_period >= '012'.
+    lv_period = '001'.
+    lv_year   = lv_year + 1.
+  ELSE.
+    lv_period = lv_period + 1.
+  ENDIF.
+
+  DATA(lv_expected) = |{ lv_year }{ lv_period }|.
+
+  IF p_period <> lv_expected.
+    p_msg = |{ p_bukrs }/{ p_period }: out of sequence (expected: { lv_expected }, last saved: { lv_last_saved }).|.
+  ENDIF.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM check_references_missing_local
+*&---------------------------------------------------------------------*
+*& P_FORCE (from Y0000CO_COGS_QUE-BLDREF) can only make this return
+*& "missing" MORE often than the plain existence check would - i.e. it
+*& can force a rebuild even when CLS/CUR/AVG already exist. It can
+*& NEVER suppress a genuinely missing reference table, so it cannot
+*& cause the Save/Admin job to run without its prerequisites.
+*&---------------------------------------------------------------------*
+FORM check_references_missing_local
+  USING    p_bukrs   TYPE bukrs
+           p_force   TYPE abap_bool
+  CHANGING p_missing TYPE abap_bool.
+
+  CLEAR p_missing.
+
+  IF p_force = abap_true.
+    p_missing = abap_true.
+    RETURN.
+  ENDIF.
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_cls
+    INTO @DATA(lv_has_cls)
+    WHERE bukrs = @p_bukrs.
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_cur
+    INTO @DATA(lv_has_cur)
+    WHERE bukrs = @p_bukrs.
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_avg
+    INTO @DATA(lv_has_avg)
+    WHERE bukrs = @p_bukrs.
+
+  IF lv_has_cls <> abap_true OR lv_has_cur <> abap_true OR lv_has_avg <> abap_true.
+    p_missing = abap_true.
+  ENDIF.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM submit_build_then_chain_local
+*&---------------------------------------------------------------------*
+*& Dispatches a Build Reference Data job (CLS+CUR+AVG in a single run).
+*& When it finishes, it dispatches the actual Save itself (via p_bldseq,
+*& in F02 - dispatch_after_build), with no need for a new manual action.
+*&---------------------------------------------------------------------*
+FORM submit_build_then_chain_local USING p_bukrs      TYPE bukrs
+                                          p_seq        TYPE i
+                                          p_start_date TYPE sy-datum
+                                          p_start_time TYPE sy-uzeit.
+
+  DATA: lv_jobname  TYPE tbtcjob-jobname,
+        lv_jobcount TYPE tbtcjob-jobcount.
+
+*  lv_jobname = |Y0000COGS_BLD_{ p_bukrs }|.
+   lv_jobname = |Y0000COGS_{ p_bukrs }_BUILD|.
+
+  CALL FUNCTION 'JOB_OPEN'
+    EXPORTING
+      jobname          = lv_jobname
+    IMPORTING
+      jobcount         = lv_jobcount
+    EXCEPTIONS
+      cant_create_job  = 1
+      invalid_job_data = 2
+      jobname_missing  = 3
+      OTHERS           = 4.
+
+  IF sy-subrc <> 0.
+    UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = p_seq.
+    COMMIT WORK.
+    RETURN.
+  ENDIF.
+
+  DATA: lv_current_period TYPE jahrper.
+
+  lv_current_period = |{ sy-datum(4) }0{ sy-datum+4(2) }|.
+
+  SUBMIT y0000co_cogs_admin
+    WITH s_bukrs  EQ p_bukrs
+    WITH s_period BETWEEN '2023012' AND lv_current_period
+    WITH p_save   = ''
+    WITH p_del    = ''
+    WITH p_ref    = 'X'
+    WITH p_refcls = 'X'
+    WITH p_refcur = 'X'
+    WITH p_refavg = 'X'
+    WITH p_confr  = 'X'
+    WITH p_bldseq = p_seq
+    VIA JOB lv_jobname NUMBER lv_jobcount
+    AND RETURN.
+
+  CALL FUNCTION 'JOB_CLOSE'
+    EXPORTING
+      jobcount             = lv_jobcount
+      jobname              = lv_jobname
+      sdlstrtdt            = p_start_date
+      sdlstrttm            = p_start_time
+    EXCEPTIONS
+      cant_start_immediate = 1
+      invalid_startdate    = 2
+      jobname_missing      = 3
+      job_close_failed     = 4
+      job_nosteps          = 5
+      job_notex            = 6
+      lock_failed          = 7
+      OTHERS               = 8.
+
+  IF sy-subrc <> 0.
+    UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = p_seq.
+    COMMIT WORK.
+  ENDIF.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM submit_chained_job_local
+*&---------------------------------------------------------------------*
+FORM submit_chained_job_local USING p_bukrs      TYPE bukrs
+                                     p_period     TYPE jahrper
+                                     p_seq        TYPE i
+                                     p_start_date TYPE sy-datum
+                                     p_start_time TYPE sy-uzeit.
+
+  DATA: lv_jobname  TYPE tbtcjob-jobname,
+        lv_jobcount TYPE tbtcjob-jobcount.
+
+  lv_jobname = |Y0000COGS_{ p_bukrs }_{ p_period }|.
+
+  CALL FUNCTION 'JOB_OPEN'
+    EXPORTING
+      jobname          = lv_jobname
+    IMPORTING
+      jobcount         = lv_jobcount
+    EXCEPTIONS
+      cant_create_job  = 1
+      invalid_job_data = 2
+      jobname_missing  = 3
+      OTHERS           = 4.
+
+  IF sy-subrc <> 0.
+    UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = p_seq.
+    COMMIT WORK.
+    RETURN.
+  ENDIF.
+
+  SELECT SINGLE valckm3, valcheck, prcdif, valtol
+    FROM y0000co_cogs_que
+    INTO @DATA(ls_valflags)
+    WHERE seq_id = @p_seq.
+
+  SUBMIT y0000co_cogs_admin
+    WITH s_bukrs  EQ p_bukrs
+    WITH s_period EQ p_period
+    WITH p_save   = 'X'
+    WITH p_del    = ''
+    WITH p_ref    = ''
+    WITH p_usermd = ''
+    WITH p_confs  = 'X'
+    WITH p_chain  = 'X'
+    WITH p_qseq   = p_seq
+    WITH p_valck3 = ls_valflags-valckm3
+    WITH p_valchk = ls_valflags-valcheck
+    WITH p_prcdif = ls_valflags-prcdif
+    WITH p_valtol = ls_valflags-valtol
+    VIA JOB lv_jobname NUMBER lv_jobcount
+    AND RETURN.
+
+  CALL FUNCTION 'JOB_CLOSE'
+    EXPORTING
+      jobcount             = lv_jobcount
+      jobname              = lv_jobname
+      sdlstrtdt            = p_start_date
+      sdlstrttm            = p_start_time
+    EXCEPTIONS
+      cant_start_immediate = 1
+      invalid_startdate    = 2
+      jobname_missing      = 3
+      job_close_failed     = 4
+      job_nosteps          = 5
+      job_notex            = 6
+      lock_failed          = 7
+      OTHERS               = 8.
+
+  IF sy-subrc <> 0.
+    UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = p_seq.
+    COMMIT WORK.
+    RETURN.
+  ENDIF.
+
+  UPDATE y0000co_cogs_que SET jobcount = lv_jobcount WHERE seq_id = p_seq.
+  COMMIT WORK.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM refresh_monitor
+*&---------------------------------------------------------------------*
+*& Only READS the current state of the persisted queue and the run
+*& log - does not dispatch anything from here (the chain runs on its
+*& own via F02).
+*&---------------------------------------------------------------------*
+FORM refresh_monitor.
+
+  DATA: lt_queue TYPE STANDARD TABLE OF y0000co_cogs_que,
+        ls_run   TYPE y0000co_cogs_run,
+        lt_run   TYPE STANDARD TABLE OF y0000co_cogs_run.
+
+  SELECT *
+    FROM y0000co_cogs_que
+    INTO TABLE @lt_queue
+    WHERE bukrs IN @s_mbukrs
+    ORDER BY bukrs ASCENDING, fiscyearper ASCENDING.
+
+  CLEAR gt_monitor[].
+
+  LOOP AT lt_queue INTO DATA(ls_queue).
+
+    CASE ls_queue-status.
+      WHEN 'Q'. CHECK p_mq = 'X'.
+      WHEN 'R'. CHECK p_mr = 'X'.
+      WHEN 'S'. CHECK p_ms = 'X'.
+      WHEN 'E'. CHECK p_me = 'X'.
+    ENDCASE.
+
+    APPEND INITIAL LINE TO gt_monitor ASSIGNING FIELD-SYMBOL(<fs_mon>).
+
+    <fs_mon>-bukrs       = ls_queue-bukrs.
+    <fs_mon>-fiscyearper = ls_queue-fiscyearper.
+    <fs_mon>-seq_id      = ls_queue-seq_id.
+
+    IF ls_queue-jobcount IS NOT INITIAL.
+      <fs_mon>-jobname = |Y0000COGS_{ ls_queue-bukrs }_{ ls_queue-fiscyearper } / { ls_queue-jobcount }|.
+    ELSE.
+      <fs_mon>-jobname = |Y0000COGS_{ ls_queue-bukrs }_{ ls_queue-fiscyearper }|.
+    ENDIF.
+
+    IF ls_queue-created_at IS NOT INITIAL.
+
+      CONVERT TIME STAMP ls_queue-created_at TIME ZONE sy-zonlo
+        INTO DATE DATA(lv_created_date) TIME DATA(lv_created_time).
+
+      <fs_mon>-created_at_txt = |{ lv_created_date DATE = USER } { lv_created_time TIME = USER }|.
+
+    ENDIF.
+
+    CASE ls_queue-status.
+      WHEN 'Q'. <fs_mon>-run_status_txt = 'Queued'.   <fs_mon>-status_icon = icon_information.
+      WHEN 'R'. <fs_mon>-run_status_txt = 'Running'.  <fs_mon>-status_icon = icon_led_yellow.
+      WHEN 'S'. <fs_mon>-run_status_txt = 'Finished'. <fs_mon>-status_icon = icon_led_green.
+      WHEN 'E'. <fs_mon>-run_status_txt = 'Error'.    <fs_mon>-status_icon = icon_led_red.
+    ENDCASE.
+
+    IF ls_queue-status = 'R' OR ls_queue-status = 'S' OR ls_queue-status = 'E'.
+
+      CLEAR ls_run.
+
+      IF ls_queue-run_id IS NOT INITIAL.
+
+        SELECT SINGLE *
+          FROM y0000co_cogs_run
+          INTO @ls_run
+          WHERE run_id = @ls_queue-run_id.
+
+      ELSE.
+
+        CLEAR lt_run[].
+
+        SELECT *
+          FROM y0000co_cogs_run
+          INTO TABLE @lt_run
+          UP TO 1 ROWS
+          WHERE s_bukrs_low = @ls_queue-bukrs
+            AND period_low  = @ls_queue-fiscyearper
+          ORDER BY erdat DESCENDING, erzet DESCENDING.
+
+        READ TABLE lt_run INTO ls_run INDEX 1.
+
+      ENDIF.
+
+      IF sy-subrc = 0.
+
+        <fs_mon>-requested_at = ls_run-erzet.
+        <fs_mon>-record_count = ls_run-qtty_records.
+
+        CASE ls_run-status.
+          WHEN 'R'.
+            <fs_mon>-run_status_txt = 'Running'.
+            <fs_mon>-error_flag     = '-'.
+            <fs_mon>-status_icon    = icon_led_yellow.
+          WHEN 'S'.
+            <fs_mon>-run_status_txt = 'Finished'.
+            <fs_mon>-error_flag     = 'No'.
+            <fs_mon>-status_icon    = icon_led_green.
+          WHEN 'E'.
+            <fs_mon>-run_status_txt = 'Error'.
+            <fs_mon>-error_flag     = 'Yes'.
+            <fs_mon>-status_icon    = icon_led_red.
+        ENDCASE.
+
+      ENDIF.
+
+    ENDIF.
+
+    LOOP AT gt_scope ASSIGNING FIELD-SYMBOL(<fs_scope>)
+         WHERE bukrs = ls_queue-bukrs AND fiscyearper = ls_queue-fiscyearper.
+      <fs_scope>-request_txt = <fs_mon>-run_status_txt.
+    ENDLOOP.
+
+  ENDLOOP.
+
+  PERFORM refresh_scope_display.
+  PERFORM refresh_monitor_display.
+
+ENDFORM.
+
+
+FORM refresh_scope_display.
+
+  CHECK go_grid_top IS BOUND.
+
+  DATA: ls_layout TYPE lvc_s_layo.
+
+  ls_layout-zebra      = 'X'.
+  ls_layout-cwidth_opt = 'X'.
+  ls_layout-sel_mode   = 'A'.
+
+  go_grid_top->set_frontend_layout( ls_layout ).
+  go_grid_top->refresh_table_display( ).
+
+ENDFORM.
+
+
+FORM refresh_monitor_display.
+
+  CHECK go_grid_bottom IS BOUND.
+
+  DATA: ls_layout TYPE lvc_s_layo.
+
+  ls_layout-zebra      = 'X'.
+  ls_layout-cwidth_opt = 'X'.
+  ls_layout-sel_mode   = 'A'.
+
+  go_grid_bottom->set_frontend_layout( ls_layout ).
+  go_grid_bottom->refresh_table_display( ).
+
+ENDFORM.

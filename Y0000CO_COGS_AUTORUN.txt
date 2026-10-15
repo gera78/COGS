@@ -1,0 +1,299 @@
+*&---------------------------------------------------------------------*
+*& Report Y0000CO_COGS_AUTORUN
+*&---------------------------------------------------------------------*
+*& Automates the Clean -> Queue -> Dispatch cycle in parallel per
+*& company, without needing to run Y0000CO_COGS_CLEAN and
+*& Y0000CO_COGS_SCHED manually, company by company.
+*&
+*& Reuses ensure_period_ready and dispatch_next_from_queue_local
+*& directly from Y0000CO_COGS_SCHED (PERFORM ... IN PROGRAM) - the
+*& same already-validated logic, without duplicating sensitive code.
+*&
+*& Clean runs SYNCHRONOUSLY (no VIA JOB) - stable version, reverted
+*& after the asynchronous job version caused race conditions and side
+*& effects between parallel executions of different companies.
+*&
+*& Does NOT clean Y0000CO_COGS_LEG (template table, deliberately
+*& preserved).
+*&---------------------------------------------------------------------*
+REPORT y0000co_cogs_autorun.
+
+TABLES: y0000co_cogs.
+
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-t01.
+  SELECT-OPTIONS:
+    s_bukrs  FOR y0000co_cogs-bukrs,
+    s_werks  FOR y0000co_cogs-werks,
+    s_period FOR y0000co_cogs-fiscyearper.
+  PARAMETERS:
+
+    p_valonl AS CHECKBOX DEFAULT '',
+    p_valck3 AS CHECKBOX DEFAULT '',
+    p_valchk AS CHECKBOX DEFAULT '',
+    p_docln  AS CHECKBOX DEFAULT 'X',
+    p_prcdif TYPE p DECIMALS 2 DEFAULT '1.00',
+    p_valtol TYPE p DECIMALS 2 DEFAULT '0.05'.
+SELECTION-SCREEN END OF BLOCK b01.
+
+DATA: gt_bukrs TYPE STANDARD TABLE OF bukrs.
+
+START-OF-SELECTION.
+
+  IF s_bukrs[] IS INITIAL.
+    MESSAGE 'Enter at least one Company Code' TYPE 'E'.
+  ENDIF.
+
+  IF s_period[] IS INITIAL.
+    MESSAGE 'Enter at least one Period/Year' TYPE 'E'.
+  ENDIF.
+
+  PERFORM get_distinct_bukrs.
+
+  IF gt_bukrs[] IS INITIAL.
+    MESSAGE 'No company found for the given scope' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  IF p_valonl = 'X'.
+
+    PERFORM dispatch_validation_only.
+
+  ELSE.
+
+  PERFORM process_each_company.
+
+  WRITE: / |{ lines( gt_bukrs ) } company(ies) processed - Clean done, queue filled.|.
+
+  PERFORM dispatch_all_companies.
+
+  WRITE: / 'Dispatch triggered - all eligible companies started in parallel.'.
+
+ENDIF.
+
+
+FORM dispatch_validation_only.
+
+  DATA: lt_periods TYPE STANDARD TABLE OF y0000co_cogs_per.
+
+  SELECT *
+    FROM y0000co_cogs_per
+    INTO TABLE @lt_periods
+    WHERE bukrs       IN @s_bukrs
+      AND fiscyearper IN @s_period
+      AND status      = 'S'.
+
+  IF lt_periods[] IS INITIAL.
+    MESSAGE 'No saved (S) period found in the given scope' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_periods INTO DATA(ls_period).
+
+    IF p_valck3 = 'X'.
+      PERFORM dispatch_ckm3_validation IN PROGRAM y0000co_cogs_admin
+        USING ls_period-bukrs ls_period-fiscyearper
+        IF FOUND.
+    ENDIF.
+
+    IF p_valchk = 'X'.
+      PERFORM dispatch_check_validation IN PROGRAM y0000co_cogs_admin
+        USING ls_period-bukrs ls_period-fiscyearper p_prcdif p_valtol
+        IF FOUND.
+    ENDIF.
+
+  ENDLOOP.
+
+  WRITE: / lines( lt_periods ), 'period(s) - validation dispatched.'.
+
+ENDFORM.
+
+
+
+*&---------------------------------------------------------------------*
+*& FORM get_distinct_bukrs
+*&---------------------------------------------------------------------*
+FORM get_distinct_bukrs.
+
+  SELECT DISTINCT rbukrs AS bukrs
+    FROM acdoca
+    INTO TABLE @gt_bukrs
+    WHERE rldnr  = '0L'
+      AND rbukrs IN @s_bukrs
+      AND werks  IN @s_werks
+      AND fiscyearper IN @s_period.
+
+  SORT gt_bukrs.
+  DELETE ADJACENT DUPLICATES FROM gt_bukrs.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM process_each_company
+*&---------------------------------------------------------------------*
+FORM process_each_company.
+
+  LOOP AT gt_bukrs INTO DATA(lv_bukrs).
+
+    WRITE: / |Processing { lv_bukrs }...|.
+
+    IF p_docln = 'X'.
+      PERFORM run_clean_for_company USING lv_bukrs.
+    ENDIF.
+
+    PERFORM fill_queue_for_company USING lv_bukrs.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM run_clean_for_company
+*&---------------------------------------------------------------------*
+*& Runs Y0000CO_COGS_CLEAN synchronously (no VIA JOB - it needs to
+*& finish before the queue is filled) for a single company.
+*& All tables, EXCEPT Y0000CO_COGS_LEG (template preserved).
+*&---------------------------------------------------------------------*
+FORM run_clean_for_company USING p_bukrs TYPE bukrs.
+
+  SUBMIT y0000co_cogs_clean
+    WITH s_bukrs  EQ p_bukrs
+    WITH s_werks  IN s_werks
+    WITH s_period IN s_period
+    WITH p_cogs   = 'X'
+    WITH p_leg    = ''
+    WITH p_per    = 'X'
+    WITH p_run    = 'X'
+    WITH p_wli    = 'X'
+*    WITH p_del    = 'X'
+    WITH p_cur    = 'X'
+    WITH p_avg    = 'X'
+    WITH p_bal    = 'X'
+    WITH p_que    = 'X'
+    WITH p_ck3    = 'X'
+    WITH p_cls    = 'X'
+    WITH p_ick    = 'X'
+    WITH p_conf   = 'X'
+    WITH p_fam    = 'X'
+    WITH p_allcnf = ''
+    AND RETURN.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM fill_queue_for_company
+*&---------------------------------------------------------------------*
+*& Inserts into the queue (Y0000CO_COGS_QUE) all periods from the
+*& screen scope (s_period) for this company, one item per period.
+*&---------------------------------------------------------------------*
+FORM fill_queue_for_company USING p_bukrs TYPE bukrs.
+
+  DATA: lv_period TYPE jahrper.
+
+  LOOP AT s_period ASSIGNING FIELD-SYMBOL(<fs_period>).
+
+    lv_period = <fs_period>-low.
+
+    WHILE lv_period <= <fs_period>-high.
+
+      IF lv_period IN s_period.
+        PERFORM insert_queue_entry USING p_bukrs lv_period p_valck3 p_valchk p_prcdif p_valtol.
+      ENDIF.
+
+      DATA: lv_year TYPE n LENGTH 4,
+            lv_per  TYPE n LENGTH 3.
+
+      lv_year = lv_period(4).
+      lv_per  = lv_period+4(3).
+
+      IF lv_per >= '012'.
+        lv_per  = '001'.
+        lv_year = lv_year + 1.
+      ELSE.
+        lv_per = lv_per + 1.
+      ENDIF.
+
+      lv_period = |{ lv_year }{ lv_per }|.
+
+    ENDWHILE.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM insert_queue_entry
+*&---------------------------------------------------------------------*
+*& Inserts a single item into the queue, if a pending one (status Q
+*& or R) does not already exist for the same bukrs+period.
+*&---------------------------------------------------------------------*
+FORM insert_queue_entry USING p_bukrs   TYPE bukrs
+                               p_period  TYPE jahrper
+                               p_i_valck3 TYPE char1
+                               p_i_valchk TYPE char1
+                               p_i_prcdif TYPE p
+                               p_i_valtol TYPE p.
+
+  DATA: lv_exists TYPE abap_bool.
+
+  CLEAR lv_exists.
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_que
+    INTO @lv_exists
+    WHERE bukrs       = @p_bukrs
+      AND fiscyearper = @p_period
+      AND ( status = 'Q' OR status = 'R' ).
+
+  CHECK lv_exists = abap_false.
+
+  SELECT SINGLE MAX( seq_id )
+    FROM y0000co_cogs_que
+    INTO @DATA(lv_max_seq).
+
+  DATA(lv_next_seq) = lv_max_seq + 1.
+
+  DATA(ls_new_queue) = VALUE y0000co_cogs_que(
+    seq_id      = lv_next_seq
+    bukrs       = p_bukrs
+    fiscyearper = p_period
+    status      = 'Q'
+    valckm3     = p_i_valck3
+    valcheck    = p_i_valchk
+    prcdif      = p_i_prcdif
+    valtol      = p_i_valtol
+  ).
+
+  GET TIME STAMP FIELD ls_new_queue-created_at.
+
+  INSERT y0000co_cogs_que FROM ls_new_queue.
+
+  IF sy-subrc = 0.
+    COMMIT WORK.
+  ELSE.
+    ROLLBACK WORK.
+  ENDIF.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM dispatch_all_companies
+*&---------------------------------------------------------------------*
+*& Dispatches the entire queue, a single time, synchronously - reuses
+*& dispatch_next_from_queue_local from Y0000CO_COGS_SCHED.
+*&---------------------------------------------------------------------*
+FORM dispatch_all_companies.
+
+  PERFORM dispatch_next_from_queue_local IN PROGRAM y0000co_cogs_sched
+    USING 0 sy-datum sy-uzeit
+    IF FOUND.
+
+  IF sy-subrc <> 0.
+    MESSAGE 'Could not reach Y0000CO_COGS_SCHED - make sure it is active' TYPE 'E'.
+  ENDIF.
+
+ENDFORM.

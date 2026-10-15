@@ -1,0 +1,839 @@
+*----------------------------------------------------------------------*
+* Description : Internal consistency validation engine - 12 rules
+*                recomputed from the persisted result (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_CHECK
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Audits the official result table (Y0000CO_COGS, item level) by
+*  recalculating each of 12 arithmetic/consistency rules from the
+*  fields already stored, and flags any line where the recalculated
+*  value does not match the persisted value within tolerance.
+*
+*  Used as an internal control step, either manually or automatically
+*  after a Save (via Y0000CO_COGS_SCHED, Y0000CO_COGS_AUTORUN, or
+*  Y0000CO_COGS_ADMIN's P_VAL mode).
+*
+*  Typical business use:
+*  Run by internal controls/data audit to catch silent allocation
+*  failures or broken totals before they reach downstream reports.
+*
+*  Main Steps
+*  1. FETCH_DATA loads the scope from Y0000CO_COGS according to the screen
+*     filters.
+*  2. RUN_ALL_RULES applies the enabled rules (P_T01-P_T12) line by line.
+*  3. Divergences are written to Y0000CO_COGS_ICK (SAVE_ICK_RESULTS).
+*  4. READ_FROM_ICK_HISTORY allows reviewing a previous run without
+*     recalculating.
+*
+*  Important technical notes from development:
+*  - Rule 11 (price variation) is computed separately, sorted by
+*    Material+Timestamp, since it compares consecutive documents rather
+*    than a single line.
+*  - Tolerances (P_PRCDIF, P_VALTOL, P_PRCTOL) must be tuned per company;
+*    defaults are 1.00%, 0.05 and 50.00% respectively.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Report Y0000CO_COGS_CHECK
+*&---------------------------------------------------------------------*
+*& Internal consistency validation, based entirely on Y0000CO_COGS
+*& (row level, TYPE='IT'). Checks whether stored fields are
+*& internally consistent with their own component fields, per the
+*& business formulas defined by the rules below.
+*&
+*& Each rule is classified as a TYPE (01-09). Results are saved to
+*& Y0000CO_COGS_ICK, same design pattern as Y0000CO_COGS_CK3.
+*&---------------------------------------------------------------------*
+REPORT y0000co_cogs_check.
+
+TABLES: y0000co_cogs.
+
+DATA: gc_tol TYPE wrbtr VALUE '0.05'.
+CONSTANTS: gc_min_divisor TYPE wrbtr VALUE '0.0001'.
+CONSTANTS: gc_max_safe_val TYPE decfloat34 VALUE '10000000000000'.
+CONSTANTS: gc_comp_threshold TYPE wrbtr VALUE '0.01'.
+
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-t01.
+  SELECT-OPTIONS:
+    s_bukrs  FOR y0000co_cogs-bukrs,
+    s_werks  FOR y0000co_cogs-werks,
+    s_matnr  FOR y0000co_cogs-matnr,
+    s_period FOR y0000co_cogs-fiscyearper.
+  PARAMETERS:
+    p_prctol TYPE p DECIMALS 2 DEFAULT '50.00',
+    p_prcdif TYPE p DECIMALS 2 DEFAULT '1.00',
+    p_valtol TYPE p DECIMALS 2 DEFAULT '0.05'.
+SELECTION-SCREEN END OF BLOCK b01.
+
+SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE TEXT-t02.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t01 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c01.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t02 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c02.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t03 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c03.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t04 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c04.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t05 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c05.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t06 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c06.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t07 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c07.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t08 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c08.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t09 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c09.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t10 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c10.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t11 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c11.
+  SELECTION-SCREEN END OF LINE.
+
+  SELECTION-SCREEN BEGIN OF LINE.
+    PARAMETERS p_t12 AS CHECKBOX DEFAULT ''.
+    SELECTION-SCREEN COMMENT 5(74) TEXT-c12.
+  SELECTION-SCREEN END OF LINE.
+
+SELECTION-SCREEN END OF BLOCK b02.
+
+
+SELECTION-SCREEN BEGIN OF BLOCK b04 WITH FRAME TITLE TEXT-t04.
+  PARAMETERS:
+    p_new  RADIOBUTTON GROUP rmod DEFAULT 'X' USER-COMMAND uc_mode,
+    p_hist RADIOBUTTON GROUP rmod.
+SELECTION-SCREEN END OF BLOCK b04.
+
+
+SELECTION-SCREEN BEGIN OF BLOCK b03 WITH FRAME TITLE TEXT-t03.
+  PARAMETERS:
+    p_save   AS CHECKBOX DEFAULT '' MODIF ID liv,
+    p_delick AS CHECKBOX DEFAULT '' MODIF ID liv.
+SELECTION-SCREEN END OF BLOCK b03.
+
+
+TYPES: BEGIN OF ty_result,
+         bukrs        TYPE bukrs,
+         werks        TYPE werks_d,
+         matnr        TYPE matnr,
+         fiscyearper  TYPE jahrper,
+         belnr        TYPE y0000co_cogs-belnr,
+         gjahr        TYPE y0000co_cogs-gjahr,
+         buzei        TYPE y0000co_cogs-buzei,
+         rule_type    TYPE char2,
+         expected_val TYPE wrbtr,
+         stored_val   TYPE wrbtr,
+         diff_val     TYPE wrbtr,
+       END OF ty_result.
+
+TYPES: BEGIN OF ty_avg_check,
+         bukrs TYPE bukrs,
+         werks TYPE werks_d,
+         matnr TYPE matnr,
+         gr    TYPE y0000co_avg_gr,
+         fr1   TYPE y0000co_avg_fr1,
+         fr3   TYPE y0000co_avg_fr3,
+         bsx   TYPE y0000co_avg_bsx,
+         ser   TYPE y0000co_avg_ser,
+       END OF ty_avg_check.
+
+DATA: gt_cogs      TYPE STANDARD TABLE OF y0000co_cogs,
+      gt_result    TYPE STANDARD TABLE OF ty_result,
+      gt_avg_check TYPE STANDARD TABLE OF ty_avg_check,
+      gt_fcat      TYPE slis_t_fieldcat_alv,
+      gs_layout    TYPE slis_layout_alv.
+
+AT SELECTION-SCREEN OUTPUT.
+
+  LOOP AT SCREEN.
+
+    IF screen-group1 = 'LIV'.
+
+      IF p_hist = 'X'.
+        screen-input = 0.
+      ELSE.
+        screen-input = 1.
+      ENDIF.
+
+      MODIFY SCREEN.
+
+    ENDIF.
+
+  ENDLOOP.
+
+
+START-OF-SELECTION.
+
+  IF p_valtol IS NOT INITIAL.
+    gc_tol = p_valtol.
+  ENDIF.
+
+  IF p_hist = 'X'.
+
+    PERFORM read_from_ick_history.
+    PERFORM display_result.
+
+  ELSE.
+
+    IF p_delick = 'X'.
+      PERFORM delete_ick_data.
+    ENDIF.
+
+    PERFORM fetch_data.
+
+    IF gt_cogs[] IS INITIAL.
+      MESSAGE 'No Y0000CO_COGS (type IT) row found for the given scope' TYPE 'I'.
+      RETURN.
+    ENDIF.
+
+    IF p_t04 = 'X'.
+*      PERFORM fetch_avg_data.
+    ENDIF.
+
+    PERFORM run_all_rules.
+
+    IF p_t11 = 'X'.
+      PERFORM check_price_variation.
+    ENDIF.
+
+    IF p_save = 'X'.
+      PERFORM save_ick_results.
+    ELSE.
+      PERFORM display_result.
+    ENDIF.
+
+  ENDIF.
+
+
+*&---------------------------------------------------------------------*
+*& FORM delete_ick_data
+*&---------------------------------------------------------------------*
+FORM delete_ick_data.
+
+  DATA: lv_deleted TYPE i.
+
+  DELETE FROM y0000co_cogs_ick
+    WHERE bukrs       IN s_bukrs
+      AND werks       IN s_werks
+      AND matnr       IN s_matnr
+      AND fiscyearper IN s_period.
+
+  lv_deleted = sy-dbcnt.
+  COMMIT WORK.
+
+  WRITE: / 'Y0000CO_COGS_ICK:', lv_deleted, 'row(s) deleted before processing.'.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM read_from_ick_history
+*&---------------------------------------------------------------------*
+*& Reads saved results from Y0000CO_COGS_ICK instead of processing
+*& fresh - keeps only the most recent execution (ICK_TS) per
+*& document+rule (BELNR+GJAHR+BUZEI+RULE_TYPE), and only shows rows
+*& whose RULE_TYPE checkbox (P_T01..P_T12) is currently checked.
+*&---------------------------------------------------------------------*
+FORM read_from_ick_history.
+
+  DATA: lt_ick TYPE STANDARD TABLE OF y0000co_cogs_ick.
+
+  SELECT *
+    FROM y0000co_cogs_ick
+    INTO TABLE @lt_ick
+    WHERE bukrs       IN @s_bukrs
+      AND werks       IN @s_werks
+      AND matnr       IN @s_matnr
+      AND fiscyearper IN @s_period.
+
+  IF lt_ick[] IS INITIAL.
+    MESSAGE 'No saved Y0000CO_COGS_ICK record found for the given scope' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  " keep only the most recent execution per document+rule type
+  SORT lt_ick BY belnr gjahr buzei rule_type ick_ts DESCENDING.
+  DELETE ADJACENT DUPLICATES FROM lt_ick COMPARING belnr gjahr buzei rule_type.
+
+  LOOP AT lt_ick INTO DATA(ls_ick).
+
+    DATA(lv_type_on) = abap_false.
+
+    CASE ls_ick-rule_type.
+      WHEN '01'. lv_type_on = COND #( WHEN p_t01 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '02'. lv_type_on = COND #( WHEN p_t02 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '03'. lv_type_on = COND #( WHEN p_t03 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '04'. lv_type_on = COND #( WHEN p_t04 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '05'. lv_type_on = COND #( WHEN p_t05 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '06'. lv_type_on = COND #( WHEN p_t06 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '07'. lv_type_on = COND #( WHEN p_t07 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '08'. lv_type_on = COND #( WHEN p_t08 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '09'. lv_type_on = COND #( WHEN p_t09 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '10'. lv_type_on = COND #( WHEN p_t10 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '11'. lv_type_on = COND #( WHEN p_t11 = 'X' THEN abap_true ELSE abap_false ).
+      WHEN '12'. lv_type_on = COND #( WHEN p_t12 = 'X' THEN abap_true ELSE abap_false ).
+    ENDCASE.
+
+    CHECK lv_type_on = abap_true.
+
+    APPEND VALUE ty_result(
+      bukrs        = ls_ick-bukrs
+      werks        = ls_ick-werks
+      matnr        = ls_ick-matnr
+      fiscyearper  = ls_ick-fiscyearper
+      belnr        = ls_ick-belnr
+      gjahr        = ls_ick-gjahr
+      buzei        = ls_ick-buzei
+      rule_type    = ls_ick-rule_type
+      expected_val = ls_ick-expected_val
+      stored_val   = ls_ick-stored_val
+      diff_val     = ls_ick-diff_val
+    ) TO gt_result.
+
+  ENDLOOP.
+
+  WRITE: / 'Y0000CO_COGS_ICK: showing', lines( gt_result ), 'saved record(s) (most recent execution per document+rule).'.
+  SKIP.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM fetch_avg_data
+*&---------------------------------------------------------------------*
+*& Loads Y0000CO_COGS_AVG for the scope of materials already present
+*& in gt_cogs - used by Type 04 (expected vs actual allocation).
+*&---------------------------------------------------------------------*
+FORM fetch_avg_data.
+
+  TYPES: BEGIN OF ty_matnr_key,
+           bukrs TYPE bukrs,
+           werks TYPE werks_d,
+           matnr TYPE matnr,
+         END OF ty_matnr_key.
+
+  DATA: lt_distinct TYPE STANDARD TABLE OF ty_matnr_key.
+
+  LOOP AT gt_cogs INTO DATA(ls_cogs_avg).
+    APPEND VALUE ty_matnr_key(
+      bukrs = ls_cogs_avg-bukrs
+      werks = ls_cogs_avg-werks
+      matnr = ls_cogs_avg-matnr
+    ) TO lt_distinct.
+  ENDLOOP.
+
+  SORT lt_distinct BY bukrs werks matnr.
+  DELETE ADJACENT DUPLICATES FROM lt_distinct COMPARING bukrs werks matnr.
+
+  CHECK lt_distinct[] IS NOT INITIAL.
+
+  SELECT bukrs, werks, matnr, gr, fr1, fr3, bsx, ser
+    FROM y0000co_cogs_avg
+    INTO CORRESPONDING FIELDS OF TABLE @gt_avg_check
+    FOR ALL ENTRIES IN @lt_distinct
+    WHERE bukrs = @lt_distinct-bukrs
+      AND werks = @lt_distinct-werks
+      AND matnr = @lt_distinct-matnr.
+
+  SORT gt_avg_check BY bukrs werks matnr.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM check_price_variation
+*&---------------------------------------------------------------------*
+*& Type 11: sorts gt_cogs by material+timestamp and compares PU_TOT of
+*& each document against the immediately preceding IT document of
+*& the same material - if the percentage variance exceeds P_PRCTOL,
+*& flags it. Runs separately from the row-by-row LOOP in run_all_rules,
+*& since it needs ordering/state across rows.
+*&---------------------------------------------------------------------*
+FORM check_price_variation.
+
+  DATA: lt_sorted     TYPE STANDARD TABLE OF y0000co_cogs,
+        lv_prev_bukrs TYPE bukrs,
+        lv_prev_werks TYPE werks_d,
+        lv_prev_matnr TYPE matnr,
+        lv_prev_price TYPE wrbtr,
+        lv_pct_chg    TYPE p DECIMALS 2.
+
+  lt_sorted = gt_cogs.
+  SORT lt_sorted BY bukrs werks matnr timestamp.
+
+  LOOP AT lt_sorted INTO DATA(ls_sorted).
+
+    IF ls_sorted-bukrs = lv_prev_bukrs
+   AND ls_sorted-werks = lv_prev_werks
+   AND ls_sorted-matnr = lv_prev_matnr
+   AND lv_prev_price <> 0
+   AND ls_sorted-pu_tot <> 0.
+
+      lv_pct_chg = ( ( ls_sorted-pu_tot - lv_prev_price ) / lv_prev_price ) * 100.
+
+      IF abs( lv_pct_chg ) > p_prctol.
+
+        PERFORM check_rule
+          USING '11' ls_sorted-bukrs ls_sorted-werks ls_sorted-matnr ls_sorted-fiscyearper
+                ls_sorted-belnr ls_sorted-gjahr ls_sorted-buzei
+                lv_pct_chg 0.
+
+      ENDIF.
+
+    ENDIF.
+
+    lv_prev_bukrs = ls_sorted-bukrs.
+    lv_prev_werks = ls_sorted-werks.
+    lv_prev_matnr = ls_sorted-matnr.
+    lv_prev_price = ls_sorted-pu_tot.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM fetch_data
+*&---------------------------------------------------------------------*
+FORM fetch_data.
+
+  SELECT *
+    FROM y0000co_cogs
+    INTO TABLE @gt_cogs
+    WHERE bukrs       IN @s_bukrs
+      AND werks       IN @s_werks
+      AND matnr       IN @s_matnr
+      AND fiscyearper IN @s_period
+      AND type        = 'IT'.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM run_all_rules
+*&---------------------------------------------------------------------*
+*& Single pass through gt_cogs, applying every enabled rule to each
+*& row - avoids scanning Y0000CO_COGS once per rule.
+*&---------------------------------------------------------------------*
+FORM run_all_rules.
+
+*  DATA: lv_expected TYPE wrbtr.
+*  DATA: lv_expected TYPE y0000co_pu_tot.
+  DATA: lv_expected TYPE y0000co_cogs_icp.
+
+  LOOP AT gt_cogs INTO DATA(ls_cogs).
+
+    IF p_t01 = 'X' AND abs( ls_cogs-tot_qtty ) > gc_min_divisor.
+      lv_expected = ls_cogs-ac_tot / ls_cogs-tot_qtty.
+      PERFORM check_rule
+        USING '01' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+              ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+              lv_expected ls_cogs-pu_tot.
+    ENDIF.
+
+    IF p_t02 = 'X'.
+      lv_expected = ls_cogs-hpeinh * ls_cogs-pu_tot.
+      PERFORM check_rule
+        USING '02' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+              ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+              lv_expected ls_cogs-price.
+    ENDIF.
+
+    IF p_t03 = 'X'.
+      lv_expected = ls_cogs-gr + ls_cogs-fr1 + ls_cogs-fr3 + ls_cogs-bsx + ls_cogs-ser.
+      PERFORM check_rule
+        USING '03' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+              ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+              lv_expected ls_cogs-hsl.
+    ENDIF.
+
+    " Type 04: material had an expected allocation (per Y0000CO_COGS_AVG,
+    " 2+ components with a percentage > 1%), but this line ended up
+    " concentrated in fewer than 2 actual components - a sign of an
+    " allocation that silently failed (adapted from Y0000CO_COGS_RATCHK,
+    " rule 2, for IT level instead of PT).
+    IF p_t04 = 'X'.
+
+      check ls_cogs-tot_qtty > 0 .
+
+      lv_expected = ls_cogs-ac_wrx_ic / ls_cogs-tot_qtty.
+
+      PERFORM check_rule
+        USING '04' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+              ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+              lv_expected ls_cogs-icp.
+
+
+    ENDIF.
+
+    IF p_t05 = 'X' AND abs( ls_cogs-ac_wrx_ic ) > gc_min_divisor.
+
+      DATA(lv_expected_df_05) = CONV decfloat34( ls_cogs-ac_wrx ) / CONV decfloat34( ls_cogs-ac_wrx_ic ).
+
+      IF abs( lv_expected_df_05 ) > gc_max_safe_val.
+
+        PERFORM check_rule
+          USING '05' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+                ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+                '999.99' '0'.
+
+      ELSE.
+
+        lv_expected = lv_expected_df_05.
+        PERFORM check_rule
+          USING '05' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+                ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+                lv_expected ls_cogs-fx.
+
+      ENDIF.
+
+    ENDIF.
+
+    IF p_t06 = 'X'.
+      lv_expected = ls_cogs-ac_wrx + ls_cogs-ac_fr1 + ls_cogs-ac_fr3 + ls_cogs-ac_bsx + ls_cogs-ac_ser.
+      PERFORM check_rule
+        USING '06' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+              ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+              lv_expected ls_cogs-ac_tot.
+    ENDIF.
+
+    IF p_t07 = 'X'.
+      lv_expected = ls_cogs-pu_gr + ls_cogs-pu_fr1 + ls_cogs-pu_fr3 + ls_cogs-pu_bsx + ls_cogs-pu_ser.
+      PERFORM check_rule
+        USING '07' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+              ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+              lv_expected ls_cogs-pu_tot_ac.
+    ENDIF.
+
+    IF p_t08 = 'X'.
+      lv_expected = ls_cogs-unit_gr + ls_cogs-unit_fr1 + ls_cogs-unit_fr3 + ls_cogs-unit_bsx + ls_cogs-unit_ser.
+      PERFORM check_rule
+        USING '08' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+              ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+              lv_expected ls_cogs-unit_sum.
+    ENDIF.
+
+    IF p_t09 = 'X'
+       AND ls_cogs-blart = 'WE'
+       AND ls_cogs-rwcur = ls_cogs-rhcur
+       AND ls_cogs-rhcur = ls_cogs-rkcur
+       AND ls_cogs-tot_qtty > 0
+       AND ( ls_cogs-ac_wrx = 0
+       OR  ls_cogs-ac_wrx_ic = 0 ).
+
+      lv_expected = 1.
+
+      if ls_cogs-ac_wrx = 0  and ls_cogs-ac_wrx_ic = 0 .
+        lv_expected = 0.
+      endif.
+
+
+      PERFORM check_rule
+        USING '09' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+              ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+              lv_expected ls_cogs-fx.
+    ENDIF.
+
+    " Type 10: BLART='RN' - BSX and SER are mutually exclusive per
+    " get_blart_rn_bsx (depends on an FRL sibling in the document) -
+    " should never both be non-zero on the same row. Flags the
+    " smaller of the two absolute values as the spurious amount.
+    IF p_t10 = 'X' AND ls_cogs-blart = 'RN'.
+
+      DATA: lv_abs_bsx TYPE wrbtr,
+            lv_abs_ser TYPE wrbtr.
+
+      lv_abs_bsx = abs( ls_cogs-bsx ).
+      lv_abs_ser = abs( ls_cogs-ser ).
+
+      IF lv_abs_bsx <> 0 AND lv_abs_ser <> 0.
+
+        lv_expected = 0.
+        DATA(lv_stored_10) = COND wrbtr(
+          WHEN lv_abs_bsx < lv_abs_ser THEN lv_abs_bsx ELSE lv_abs_ser
+        ).
+
+        PERFORM check_rule
+          USING '10' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+                ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+                lv_expected lv_stored_10.
+
+      ENDIF.
+
+    ENDIF.
+
+    " Type 11: price variance between consecutive IT documents of the
+    " same material - calculated separately in check_price_variation
+    " (needs ordering by material+timestamp, doesn't fit the
+    " row-by-row pattern of this LOOP; adapted from Y0000CO_COGS_RATCHK,
+    " rule 3, for IT level instead of PT).
+
+    " Type 12: type_rec='L' with non-zero HSL but GR+FR1+FR3+BSX+SER
+    " all zero - signal that the L-rateio failed to find a reference
+    " (neither a fresh percent computation nor the Y0000CO_COGS_AVG
+    " fallback in get_blart_we_gbb produced a result).
+    IF p_t12 = 'X' AND ls_cogs-type_rec = 'L' AND ls_cogs-hsl <> 0.
+
+      DATA(lv_sum_12) = ls_cogs-gr + ls_cogs-fr1 + ls_cogs-fr3 + ls_cogs-bsx + ls_cogs-ser.
+
+      IF lv_sum_12 = 0 and ls_cogs-hsl <> 0.
+
+        lv_expected = 0.
+        DATA(lv_stored_12) = 1.
+
+        PERFORM check_rule
+          USING '12' ls_cogs-bukrs ls_cogs-werks ls_cogs-matnr ls_cogs-fiscyearper
+                ls_cogs-belnr ls_cogs-gjahr ls_cogs-buzei
+                lv_expected lv_stored_12.
+
+      ENDIF.
+
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM check_rule
+*&---------------------------------------------------------------------*
+*& Generic comparison - if expected vs stored diverges beyond
+*& tolerance, appends a finding to gt_result.
+*&---------------------------------------------------------------------*
+FORM check_rule
+  USING p_rule_type   TYPE char2
+        p_bukrs        TYPE bukrs
+        p_werks        TYPE werks_d
+        p_matnr        TYPE matnr
+        p_fiscyearper  TYPE jahrper
+        p_belnr        TYPE y0000co_cogs-belnr
+        p_gjahr        TYPE y0000co_cogs-gjahr
+        p_buzei        TYPE y0000co_cogs-buzei
+        p_expected     TYPE any
+        p_stored       TYPE any.
+
+  DATA: lv_expected_df TYPE decfloat34,
+        lv_stored_df   TYPE decfloat34,
+        lv_dif         TYPE decfloat34.
+
+  lv_expected_df = p_expected.
+  lv_stored_df   = p_stored.
+
+
+  " if either value comes out absurd (numeric instability such as
+  " a near-zero FX), don't try to convert to WRBTR - record a fixed
+  " flag value (999.99) keeping the document traceable, without a dump
+  IF abs( lv_expected_df ) > gc_max_safe_val OR abs( lv_stored_df ) > gc_max_safe_val.
+
+    APPEND VALUE ty_result(
+      bukrs        = p_bukrs
+      werks        = p_werks
+      matnr        = p_matnr
+      fiscyearper  = p_fiscyearper
+      belnr        = p_belnr
+      gjahr        = p_gjahr
+      buzei        = p_buzei
+      rule_type    = p_rule_type
+      expected_val = '999.99'
+      stored_val   = '0'
+      diff_val     = '999.99'
+    ) TO gt_result.
+
+    RETURN.
+
+  ENDIF.
+
+  DATA: lv_expected_wrbtr TYPE wrbtr,
+        lv_stored_wrbtr   TYPE wrbtr.
+
+  lv_expected_wrbtr = lv_expected_df.
+  lv_stored_wrbtr   = lv_stored_df.
+
+  IF lv_stored_wrbtr <> 0.
+    lv_dif = ( ( lv_expected_wrbtr / lv_stored_wrbtr ) - 1 ) * 100.
+  ENDIF.
+
+
+*  IF abs( lv_dif ) > p_prcdif AND ( lv_expected_wrbtr - lv_stored_wrbtr ) > gc_tol.
+  IF abs( lv_expected_wrbtr - lv_stored_wrbtr ) > gc_tol.
+
+    APPEND VALUE ty_result(
+      bukrs        = p_bukrs
+      werks        = p_werks
+      matnr        = p_matnr
+      fiscyearper  = p_fiscyearper
+      belnr        = p_belnr
+      gjahr        = p_gjahr
+      buzei        = p_buzei
+      rule_type    = p_rule_type
+      expected_val = lv_expected_wrbtr
+      stored_val   = lv_stored_wrbtr
+      diff_val     = lv_expected_wrbtr - lv_stored_wrbtr
+    ) TO gt_result.
+
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM save_ick_results
+*&---------------------------------------------------------------------*
+FORM save_ick_results.
+
+  IF gt_result[] IS INITIAL.
+    WRITE: / 'Y0000CO_COGS_ICK: nothing to save - no inconsistency found.'.
+    RETURN.
+  ENDIF.
+
+  DATA: lt_ick TYPE STANDARD TABLE OF y0000co_cogs_ick,
+        lv_ts  TYPE timestamp.
+
+  GET TIME STAMP FIELD lv_ts.
+
+  LOOP AT gt_result INTO DATA(ls_result).
+
+    APPEND VALUE y0000co_cogs_ick(
+      ick_ts       = lv_ts
+      bukrs        = ls_result-bukrs
+      werks        = ls_result-werks
+      matnr        = ls_result-matnr
+      fiscyearper  = ls_result-fiscyearper
+      belnr        = ls_result-belnr
+      gjahr        = ls_result-gjahr
+      buzei        = ls_result-buzei
+      rule_type    = ls_result-rule_type
+      expected_val = ls_result-expected_val
+      stored_val   = ls_result-stored_val
+      diff_val     = ls_result-diff_val
+      created_by   = sy-uname
+    ) TO lt_ick.
+
+  ENDLOOP.
+
+  INSERT y0000co_cogs_ick FROM TABLE lt_ick ACCEPTING DUPLICATE KEYS.
+
+  IF sy-subrc = 0.
+    COMMIT WORK.
+    WRITE: / 'Y0000CO_COGS_ICK:', lines( lt_ick ), 'row(s) saved (ts:', lv_ts, ').'.
+  ELSE.
+    ROLLBACK WORK.
+    WRITE: / 'Y0000CO_COGS_ICK: INSERT FAILED (sy-subrc =', sy-subrc, ') - nothing saved.'.
+  ENDIF.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM display_result
+*&---------------------------------------------------------------------*
+FORM display_result.
+
+  IF gt_result[] IS INITIAL.
+    MESSAGE 'No inconsistency found in the given scope' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  WRITE: / 'Y0000CO_COGS_CHECK - Internal Consistency Check'.
+
+  IF p_hist = 'X'.
+    WRITE: / lines( gt_result ), 'inconsistency(ies) shown (from Y0000CO_COGS_ICK).'.
+  ELSE.
+    WRITE: / lines( gt_cogs ), 'row(s) analyzed,', lines( gt_result ), 'inconsistency(ies) found.'.
+  ENDIF.
+
+  SKIP.
+
+  PERFORM build_fieldcat.
+
+  gs_layout-zebra             = 'X'.
+  gs_layout-colwidth_optimize = 'X'.
+
+  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY'
+    EXPORTING
+      i_callback_program = sy-repid
+      is_layout          = gs_layout
+      it_fieldcat        = gt_fcat
+    TABLES
+      t_outtab           = gt_result
+    EXCEPTIONS
+      program_error      = 1
+      OTHERS             = 2.
+
+ENDFORM.
+
+
+*&---------------------------------------------------------------------*
+*& FORM build_fieldcat
+*&---------------------------------------------------------------------*
+FORM build_fieldcat.
+
+  DEFINE add_fcat.
+    APPEND VALUE #( fieldname = &1 seltext_m = &2 outputlen = &3 ) TO gt_fcat.
+  END-OF-DEFINITION.
+
+  add_fcat: 'RULE_TYPE'    'Type'         6.
+  add_fcat: 'BUKRS'        'BUKRS'        6.
+  add_fcat: 'WERKS'        'WERKS'        6.
+
+  APPEND VALUE #(
+    fieldname    = 'MATNR'
+    seltext_m    = 'Material'
+    outputlen    = 20
+    ref_tabname  = 'MARA'
+    ref_fieldname = 'MATNR'
+  ) TO gt_fcat.
+  add_fcat: 'FISCYEARPER'  'Period'       10.
+  add_fcat: 'BELNR'        'Doc'          12.
+  add_fcat: 'GJAHR'        'Year'         6.
+  add_fcat: 'BUZEI'        'Item'         6.
+  add_fcat: 'EXPECTED_VAL' 'Expected'     14.
+  add_fcat: 'STORED_VAL'   'Stored'       14.
+  add_fcat: 'DIFF_VAL'     'Diff'         14.
+
+ENDFORM.
