@@ -1,0 +1,783 @@
+*&---------------------------------------------------------------------*
+*& Report Y0000CO_COGS_FXCHK
+*&---------------------------------------------------------------------*
+*& READ-ONLY diagnostic for the planned GI FX logic of Y0000CO_COGS
+*& (GI_CURR / MRATE / GI_FX for goods issues of selected companies).
+*& Nothing is written to the database.
+*&
+*& For every goods-issue line (ACDOCA, ledger 0L, KTOSL BSX, BLART in
+*& S_BLART) it applies the agreed determination and reports where it
+*& would fail:
+*&   1. Sales org : BSEG-VBEL2 -> VBAK-VKORG (same as COGS today),
+*&                  else delivery (MSEG-VBELN_IM -> LIKP-VKORG),
+*&                  else ship-to country only (LIKP-KUNNR -> KNA1-LAND1).
+*&   2. Country   : sales org address (TVKO-ADRNR -> ADRC-COUNTRY),
+*&                  else sales org company code (T001-LAND1).
+*&   3. Currency  : T005-WAERS of the country, accepted only if an M rate
+*&                  plant currency -> currency exists with VALID_FROM not
+*&                  older than P_DAYS before BUDAT; otherwise the company
+*&                  code currency of the sales org (T001-WAERS) under the
+*&                  same rate check; otherwise no currency (NO_RATE).
+*&   4. Premise   : one final currency per plant + material.
+*&
+*& Output (folder P_DIR on the PC, ';' separated, UTF-8):
+*&   FXCHK_SUMMARY.csv   - lines grouped by plant / source / sales org /
+*&                         country / currencies / status
+*&   FXCHK_PLANTS.csv    - final currencies per plant
+*&   FXCHK_CONFLICTS.csv - plant + material with more than one currency
+*&
+*& Text symbols:  B01 'Selection'   B02 'Output'
+*& Selection texts:
+*&   S_BUKRS 'Company code'   S_WERKS 'Plant'   S_PERIOD 'Period/Year'
+*&   S_BLART 'Document type'  P_DAYS  'Max. rate age (days)'
+*&   P_DIR   'Target folder (PC)'
+*&---------------------------------------------------------------------*
+REPORT y0000co_cogs_fxchk.
+
+TYPES: BEGIN OF ty_line,
+         rbukrs TYPE acdoca-rbukrs,
+         werks  TYPE acdoca-werks,
+         matnr  TYPE acdoca-matnr,
+         belnr  TYPE acdoca-belnr,
+         gjahr  TYPE acdoca-gjahr,
+         budat  TYPE acdoca-budat,
+         rhcur  TYPE acdoca-rhcur,
+         awref  TYPE acdoca-awref,
+         aworg  TYPE acdoca-aworg,
+       END OF ty_line,
+       tt_line TYPE STANDARD TABLE OF ty_line WITH EMPTY KEY.
+
+* Lookup caches
+TYPES: BEGIN OF ty_doc,
+         bukrs TYPE bseg-bukrs,
+         belnr TYPE bseg-belnr,
+         gjahr TYPE bseg-gjahr,
+         vbel2 TYPE bseg-vbel2,
+       END OF ty_doc,
+       BEGIN OF ty_vbak,
+         vbeln TYPE vbak-vbeln,
+         vkorg TYPE vbak-vkorg,
+       END OF ty_vbak,
+       BEGIN OF ty_matdoc,
+         mblnr    TYPE mseg-mblnr,
+         mjahr    TYPE mseg-mjahr,
+         vbeln_im TYPE mseg-vbeln_im,
+       END OF ty_matdoc,
+       BEGIN OF ty_likp,
+         vbeln TYPE likp-vbeln,
+         vkorg TYPE likp-vkorg,
+         kunnr TYPE likp-kunnr,
+       END OF ty_likp,
+       BEGIN OF ty_kna1,
+         kunnr TYPE kna1-kunnr,
+         land1 TYPE kna1-land1,
+       END OF ty_kna1,
+       BEGIN OF ty_vkorg,
+         vkorg     TYPE tvko-vkorg,
+         bukrs     TYPE tvko-bukrs,
+         land_adr  TYPE adrc-country,
+         land_bukr TYPE t001-land1,
+         waers_bkr TYPE t001-waers,
+       END OF ty_vkorg,
+       BEGIN OF ty_t005,
+         land1 TYPE t005-land1,
+         waers TYPE t005-waers,
+       END OF ty_t005,
+       BEGIN OF ty_t001,
+         bukrs TYPE t001-bukrs,
+         waers TYPE t001-waers,
+       END OF ty_t001,
+       BEGIN OF ty_rate,
+         fcurr  TYPE waers,
+         tcurr  TYPE waers,
+         datum  TYPE d,
+         status TYPE char4,                " OK / OLD / NONE / SAME
+         vfrom  TYPE d,
+         rate   TYPE p LENGTH 9 DECIMALS 5,
+       END OF ty_rate.
+
+* Results
+TYPES: BEGIN OF ty_sum,
+         werks     TYPE werks_d,
+         source    TYPE char4,             " VBAK / LIKP / KNA1 / NONE
+         vkorg     TYPE vkorg,
+         land1     TYPE land1,
+         land_src  TYPE char4,             " ADRC / T001 / KNA1
+         rhcur     TYPE waers,
+         cur_t005  TYPE waers,
+         rate_t005 TYPE char4,
+         cur_final TYPE waers,
+         status    TYPE char16,
+         lines     TYPE i,
+         budat_min TYPE d,
+         budat_max TYPE d,
+         belnr     TYPE belnr_d,           " sample document
+         gjahr     TYPE gjahr,
+         vfrom     TYPE d,                 " sample rate valid-from
+       END OF ty_sum,
+       BEGIN OF ty_plant,
+         werks     TYPE werks_d,
+         cur_final TYPE waers,
+         lines     TYPE i,
+       END OF ty_plant,
+       BEGIN OF ty_mat,
+         werks     TYPE werks_d,
+         matnr     TYPE matnr,
+         cur_first TYPE waers,
+         vkorg     TYPE vkorg,
+       END OF ty_mat,
+       BEGIN OF ty_conf,
+         werks     TYPE werks_d,
+         matnr     TYPE matnr,
+         cur_first TYPE waers,
+         vkorg_1st TYPE vkorg,
+         cur_other TYPE waers,
+         vkorg     TYPE vkorg,
+         lines     TYPE i,
+         belnr     TYPE belnr_d,
+         gjahr     TYPE gjahr,
+         budat     TYPE d,
+       END OF ty_conf.
+
+DATA: gt_doc    TYPE HASHED TABLE OF ty_doc    WITH UNIQUE KEY bukrs belnr gjahr,
+      gt_vbak   TYPE HASHED TABLE OF ty_vbak   WITH UNIQUE KEY vbeln,
+      gt_matdoc TYPE HASHED TABLE OF ty_matdoc WITH UNIQUE KEY mblnr mjahr,
+      gt_likp   TYPE HASHED TABLE OF ty_likp   WITH UNIQUE KEY vbeln,
+      gt_kna1   TYPE HASHED TABLE OF ty_kna1   WITH UNIQUE KEY kunnr,
+      gt_vkorg  TYPE HASHED TABLE OF ty_vkorg  WITH UNIQUE KEY vkorg,
+      gt_t005   TYPE HASHED TABLE OF ty_t005   WITH UNIQUE KEY land1,
+      gt_t001   TYPE HASHED TABLE OF ty_t001   WITH UNIQUE KEY bukrs,
+      gt_rate   TYPE HASHED TABLE OF ty_rate   WITH UNIQUE KEY fcurr tcurr datum,
+      gt_sum    TYPE HASHED TABLE OF ty_sum
+                WITH UNIQUE KEY werks source vkorg land1 land_src rhcur
+                                cur_t005 rate_t005 cur_final status,
+      gt_plant  TYPE HASHED TABLE OF ty_plant  WITH UNIQUE KEY werks cur_final,
+      gt_mat    TYPE HASHED TABLE OF ty_mat    WITH UNIQUE KEY werks matnr,
+      gt_conf   TYPE HASHED TABLE OF ty_conf   WITH UNIQUE KEY werks matnr cur_other,
+      gv_total  TYPE i,
+      gv_sep    TYPE c LENGTH 1.
+
+DATA: gv_bukrs  TYPE acdoca-rbukrs,
+      gv_werks  TYPE acdoca-werks,
+      gv_period TYPE acdoca-fiscyearper,
+      gv_blart  TYPE acdoca-blart.
+
+*---------------------------------------------------------------------*
+* Selection screen
+*---------------------------------------------------------------------*
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-b01.
+  SELECT-OPTIONS: s_bukrs  FOR gv_bukrs DEFAULT '0218',
+                  s_werks  FOR gv_werks,
+                  s_period FOR gv_period OBLIGATORY,
+                  s_blart  FOR gv_blart DEFAULT 'WL'.
+  PARAMETERS:     p_days   TYPE i DEFAULT 31.
+SELECTION-SCREEN END OF BLOCK b01.
+
+SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE TEXT-b02.
+  PARAMETERS: p_dir TYPE string LOWER CASE OBLIGATORY.
+SELECTION-SCREEN END OF BLOCK b02.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_dir.
+  cl_gui_frontend_services=>directory_browse(
+    CHANGING
+      selected_folder = p_dir
+    EXCEPTIONS
+      OTHERS          = 1 ).
+
+*---------------------------------------------------------------------*
+* START-OF-SELECTION
+*---------------------------------------------------------------------*
+START-OF-SELECTION.
+
+  DATA lt_pkg TYPE tt_line.
+
+  cl_gui_frontend_services=>get_file_separator(
+    CHANGING
+      file_separator = gv_sep
+    EXCEPTIONS
+      OTHERS         = 1 ).
+  IF gv_sep IS INITIAL.
+    gv_sep = '\'.
+  ENDIF.
+
+  SELECT rbukrs, werks, matnr, belnr, gjahr, budat, rhcur, awref, aworg
+    FROM acdoca
+    WHERE rldnr       = '0L'
+      AND rbukrs      IN @s_bukrs
+      AND werks       IN @s_werks
+      AND fiscyearper IN @s_period
+      AND blart       IN @s_blart
+      AND ktosl       = 'BSX'
+      AND matnr       <> @space
+      AND werks       <> @space
+    INTO TABLE @lt_pkg
+    PACKAGE SIZE 20000.
+
+    PERFORM process_package USING lt_pkg.
+
+  ENDSELECT.
+
+  PERFORM write_output.
+
+*&---------------------------------------------------------------------*
+*& FORM process_package
+*&---------------------------------------------------------------------*
+*& Fills the lookup caches for the documents of this package (one
+*& FOR ALL ENTRIES per source, only for keys not cached yet) and then
+*& classifies every line.
+*&---------------------------------------------------------------------*
+FORM process_package USING pt_pkg TYPE tt_line.
+
+  PERFORM load_bseg   USING pt_pkg.
+  PERFORM load_vbak.
+  PERFORM load_matdoc USING pt_pkg.
+  PERFORM load_likp_kna1.
+
+  LOOP AT pt_pkg INTO DATA(ls_line).
+    PERFORM classify_line USING ls_line.
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM load_bseg - sales document (VBEL2) per accounting document
+*&---------------------------------------------------------------------*
+FORM load_bseg USING pt_pkg TYPE tt_line.
+
+  DATA: lt_key TYPE SORTED TABLE OF ty_doc WITH UNIQUE KEY bukrs belnr gjahr,
+        lt_hit TYPE STANDARD TABLE OF ty_doc WITH EMPTY KEY.
+
+  LOOP AT pt_pkg INTO DATA(ls_line).
+    CHECK NOT line_exists( gt_doc[ bukrs = ls_line-rbukrs
+                                   belnr = ls_line-belnr
+                                   gjahr = ls_line-gjahr ] ).
+    INSERT VALUE #( bukrs = ls_line-rbukrs belnr = ls_line-belnr
+                    gjahr = ls_line-gjahr ) INTO TABLE lt_key.
+  ENDLOOP.
+  CHECK lt_key IS NOT INITIAL.
+
+  SELECT bukrs, belnr, gjahr, vbel2
+    FROM bseg
+    FOR ALL ENTRIES IN @lt_key
+    WHERE bukrs = @lt_key-bukrs
+      AND belnr = @lt_key-belnr
+      AND gjahr = @lt_key-gjahr
+      AND vbel2 <> @space
+    INTO TABLE @lt_hit.
+
+  " First sales document found per accounting document
+  SORT lt_hit BY bukrs belnr gjahr vbel2.
+  LOOP AT lt_hit INTO DATA(ls_hit).
+    INSERT ls_hit INTO TABLE gt_doc.
+  ENDLOOP.
+
+  " Documents without VBEL2 are cached empty so they are not re-read
+  LOOP AT lt_key INTO DATA(ls_key).
+    INSERT ls_key INTO TABLE gt_doc.
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM load_vbak - sales org of the sales documents
+*&---------------------------------------------------------------------*
+FORM load_vbak.
+
+  DATA: lt_key TYPE SORTED TABLE OF vbak-vbeln WITH UNIQUE KEY table_line,
+        lt_hit TYPE STANDARD TABLE OF ty_vbak WITH EMPTY KEY.
+
+  LOOP AT gt_doc INTO DATA(ls_doc) WHERE vbel2 IS NOT INITIAL.
+    CHECK NOT line_exists( gt_vbak[ vbeln = ls_doc-vbel2 ] ).
+    INSERT ls_doc-vbel2 INTO TABLE lt_key.
+  ENDLOOP.
+  CHECK lt_key IS NOT INITIAL.
+
+  SELECT vbeln, vkorg
+    FROM vbak
+    FOR ALL ENTRIES IN @lt_key
+    WHERE vbeln = @lt_key-table_line
+    INTO TABLE @lt_hit.
+
+  LOOP AT lt_hit INTO DATA(ls_hit).
+    INSERT ls_hit INTO TABLE gt_vbak.
+  ENDLOOP.
+  LOOP AT lt_key INTO DATA(lv_key).
+    INSERT VALUE #( vbeln = lv_key ) INTO TABLE gt_vbak.
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM load_matdoc - delivery of the material document (fallback 1)
+*&---------------------------------------------------------------------*
+FORM load_matdoc USING pt_pkg TYPE tt_line.
+
+  DATA: lt_key TYPE SORTED TABLE OF ty_matdoc WITH UNIQUE KEY mblnr mjahr,
+        lt_hit TYPE STANDARD TABLE OF ty_matdoc WITH EMPTY KEY,
+        ls_key TYPE ty_matdoc.
+
+  LOOP AT pt_pkg INTO DATA(ls_line).
+    CLEAR ls_key.
+    ls_key-mblnr = ls_line-awref.
+    ls_key-mjahr = ls_line-aworg(4).
+    CHECK NOT line_exists( gt_matdoc[ mblnr = ls_key-mblnr mjahr = ls_key-mjahr ] ).
+    INSERT ls_key INTO TABLE lt_key.
+  ENDLOOP.
+  CHECK lt_key IS NOT INITIAL.
+
+  SELECT mblnr, mjahr, vbeln_im
+    FROM mseg
+    FOR ALL ENTRIES IN @lt_key
+    WHERE mblnr    = @lt_key-mblnr
+      AND mjahr    = @lt_key-mjahr
+      AND vbeln_im <> @space
+    INTO TABLE @lt_hit.
+
+  SORT lt_hit BY mblnr mjahr vbeln_im.
+  LOOP AT lt_hit INTO DATA(ls_hit).
+    INSERT ls_hit INTO TABLE gt_matdoc.
+  ENDLOOP.
+  LOOP AT lt_key INTO ls_key.
+    INSERT ls_key INTO TABLE gt_matdoc.
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM load_likp_kna1 - delivery sales org / ship-to country
+*&---------------------------------------------------------------------*
+FORM load_likp_kna1.
+
+  DATA: lt_key  TYPE SORTED TABLE OF likp-vbeln WITH UNIQUE KEY table_line,
+        lt_hit  TYPE STANDARD TABLE OF ty_likp WITH EMPTY KEY,
+        lt_kkey TYPE SORTED TABLE OF kna1-kunnr WITH UNIQUE KEY table_line,
+        lt_khit TYPE STANDARD TABLE OF ty_kna1 WITH EMPTY KEY.
+
+  LOOP AT gt_matdoc INTO DATA(ls_md) WHERE vbeln_im IS NOT INITIAL.
+    CHECK NOT line_exists( gt_likp[ vbeln = ls_md-vbeln_im ] ).
+    INSERT ls_md-vbeln_im INTO TABLE lt_key.
+  ENDLOOP.
+
+  IF lt_key IS NOT INITIAL.
+    SELECT vbeln, vkorg, kunnr
+      FROM likp
+      FOR ALL ENTRIES IN @lt_key
+      WHERE vbeln = @lt_key-table_line
+      INTO TABLE @lt_hit.
+    LOOP AT lt_hit INTO DATA(ls_hit).
+      INSERT ls_hit INTO TABLE gt_likp.
+    ENDLOOP.
+    LOOP AT lt_key INTO DATA(lv_key).
+      INSERT VALUE #( vbeln = lv_key ) INTO TABLE gt_likp.
+    ENDLOOP.
+  ENDIF.
+
+  LOOP AT gt_likp INTO DATA(ls_likp) WHERE kunnr IS NOT INITIAL.
+    CHECK NOT line_exists( gt_kna1[ kunnr = ls_likp-kunnr ] ).
+    INSERT ls_likp-kunnr INTO TABLE lt_kkey.
+  ENDLOOP.
+  CHECK lt_kkey IS NOT INITIAL.
+
+  SELECT kunnr, land1
+    FROM kna1
+    FOR ALL ENTRIES IN @lt_kkey
+    WHERE kunnr = @lt_kkey-table_line
+    INTO TABLE @lt_khit.
+  LOOP AT lt_khit INTO DATA(ls_khit).
+    INSERT ls_khit INTO TABLE gt_kna1.
+  ENDLOOP.
+  LOOP AT lt_kkey INTO DATA(lv_kkey).
+    INSERT VALUE #( kunnr = lv_kkey ) INTO TABLE gt_kna1.
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM classify_line - applies the agreed determination to one line
+*&---------------------------------------------------------------------*
+FORM classify_line USING ps_line TYPE ty_line.
+
+  DATA: ls_sum      TYPE ty_sum,
+        ls_vkorg    TYPE ty_vkorg,
+        lv_fb_cur   TYPE waers,
+        lv_fb_rate  TYPE char4,
+        lv_vfrom    TYPE d,
+        lv_vfrom_fb TYPE d.
+
+  gv_total = gv_total + 1.
+
+  ls_sum-werks = ps_line-werks.
+  ls_sum-rhcur = ps_line-rhcur.
+
+  " 1. Sales org: sales order, then delivery, then ship-to country
+  READ TABLE gt_doc INTO DATA(ls_doc)
+    WITH TABLE KEY bukrs = ps_line-rbukrs belnr = ps_line-belnr gjahr = ps_line-gjahr.
+  IF ls_doc-vbel2 IS NOT INITIAL.
+    READ TABLE gt_vbak INTO DATA(ls_vbak) WITH TABLE KEY vbeln = ls_doc-vbel2.
+    IF sy-subrc = 0 AND ls_vbak-vkorg IS NOT INITIAL.
+      ls_sum-source = 'VBAK'.
+      ls_sum-vkorg  = ls_vbak-vkorg.
+    ENDIF.
+  ENDIF.
+
+  IF ls_sum-source IS INITIAL.
+    READ TABLE gt_matdoc INTO DATA(ls_md)
+      WITH TABLE KEY mblnr = CONV mseg-mblnr( ps_line-awref )
+                     mjahr = CONV mseg-mjahr( ps_line-aworg(4) ).
+    IF sy-subrc = 0 AND ls_md-vbeln_im IS NOT INITIAL.
+      READ TABLE gt_likp INTO DATA(ls_likp) WITH TABLE KEY vbeln = ls_md-vbeln_im.
+      IF sy-subrc = 0 AND ls_likp-vkorg IS NOT INITIAL.
+        ls_sum-source = 'LIKP'.
+        ls_sum-vkorg  = ls_likp-vkorg.
+      ELSEIF sy-subrc = 0 AND ls_likp-kunnr IS NOT INITIAL.
+        READ TABLE gt_kna1 INTO DATA(ls_kna1) WITH TABLE KEY kunnr = ls_likp-kunnr.
+        IF sy-subrc = 0 AND ls_kna1-land1 IS NOT INITIAL.
+          ls_sum-source   = 'KNA1'.
+          ls_sum-land1    = ls_kna1-land1.
+          ls_sum-land_src = 'KNA1'.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+  ENDIF.
+
+  IF ls_sum-source IS INITIAL.
+    ls_sum-source = 'NONE'.
+    ls_sum-status = 'NO_SALES_ORG'.
+    PERFORM collect USING ls_sum ps_line lv_vfrom.
+    RETURN.
+  ENDIF.
+
+  " 2. Country: sales org address, else sales org company code
+  IF ls_sum-vkorg IS NOT INITIAL.
+    PERFORM get_vkorg USING ls_sum-vkorg CHANGING ls_vkorg.
+    IF ls_vkorg-land_adr IS NOT INITIAL.
+      ls_sum-land1    = ls_vkorg-land_adr.
+      ls_sum-land_src = 'ADRC'.
+    ELSE.
+      ls_sum-land1    = ls_vkorg-land_bukr.
+      ls_sum-land_src = 'T001'.
+    ENDIF.
+    lv_fb_cur = ls_vkorg-waers_bkr.
+  ELSE.
+    " Ship-to path: fallback is the company code of the line itself
+    PERFORM get_t001_waers USING ps_line-rbukrs CHANGING lv_fb_cur.
+  ENDIF.
+
+  IF ls_sum-land1 IS INITIAL.
+    ls_sum-status = 'NO_COUNTRY'.
+    PERFORM collect USING ls_sum ps_line lv_vfrom.
+    RETURN.
+  ENDIF.
+
+  " 3. Currency: T005, validated by a recent M rate; else company code
+  PERFORM get_t005_waers USING ls_sum-land1 CHANGING ls_sum-cur_t005.
+
+  IF ls_sum-cur_t005 IS NOT INITIAL.
+    PERFORM get_rate USING ps_line-rhcur ls_sum-cur_t005 ps_line-budat
+                     CHANGING ls_sum-rate_t005 lv_vfrom.
+  ELSE.
+    ls_sum-rate_t005 = 'NOCR'.
+  ENDIF.
+
+  IF ls_sum-rate_t005 = 'OK' OR ls_sum-rate_t005 = 'SAME'.
+    ls_sum-cur_final = ls_sum-cur_t005.
+    ls_sum-status    = |T005_{ ls_sum-rate_t005 }|.
+  ELSEIF lv_fb_cur IS NOT INITIAL.
+    PERFORM get_rate USING ps_line-rhcur lv_fb_cur ps_line-budat
+                     CHANGING lv_fb_rate lv_vfrom_fb.
+    IF lv_fb_rate = 'OK' OR lv_fb_rate = 'SAME'.
+      ls_sum-cur_final = lv_fb_cur.
+      ls_sum-status    = |FALLBACK_{ lv_fb_rate }|.
+    ELSE.
+      ls_sum-status    = 'NO_RATE'.
+    ENDIF.
+  ELSE.
+    ls_sum-status = 'NO_RATE'.
+  ENDIF.
+
+  PERFORM collect USING ls_sum ps_line lv_vfrom.
+
+  " 4. Premise: one final currency per plant + material
+  CHECK ls_sum-cur_final IS NOT INITIAL.
+  READ TABLE gt_mat ASSIGNING FIELD-SYMBOL(<ls_mat>)
+    WITH TABLE KEY werks = ps_line-werks matnr = ps_line-matnr.
+  IF sy-subrc <> 0.
+    INSERT VALUE #( werks = ps_line-werks matnr = ps_line-matnr
+                    cur_first = ls_sum-cur_final vkorg = ls_sum-vkorg )
+      INTO TABLE gt_mat.
+  ELSEIF <ls_mat>-cur_first <> ls_sum-cur_final.
+    READ TABLE gt_conf ASSIGNING FIELD-SYMBOL(<ls_conf>)
+      WITH TABLE KEY werks = ps_line-werks matnr = ps_line-matnr
+                     cur_other = ls_sum-cur_final.
+    IF sy-subrc = 0.
+      <ls_conf>-lines = <ls_conf>-lines + 1.
+    ELSE.
+      INSERT VALUE #( werks = ps_line-werks matnr = ps_line-matnr
+                      cur_first = <ls_mat>-cur_first vkorg_1st = <ls_mat>-vkorg
+                      cur_other = ls_sum-cur_final vkorg = ls_sum-vkorg
+                      lines = 1 belnr = ps_line-belnr gjahr = ps_line-gjahr
+                      budat = ps_line-budat )
+        INTO TABLE gt_conf.
+    ENDIF.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM collect - adds one line to the summary and plant tables
+*&---------------------------------------------------------------------*
+FORM collect USING ps_sum   TYPE ty_sum
+                   ps_line  TYPE ty_line
+                   pv_vfrom TYPE d.
+
+  READ TABLE gt_sum ASSIGNING FIELD-SYMBOL(<ls_sum>) FROM ps_sum.
+  IF sy-subrc <> 0.
+    DATA(ls_new) = ps_sum.
+    ls_new-budat_min = ps_line-budat.
+    ls_new-budat_max = ps_line-budat.
+    ls_new-belnr     = ps_line-belnr.
+    ls_new-gjahr     = ps_line-gjahr.
+    ls_new-vfrom     = pv_vfrom.
+    INSERT ls_new INTO TABLE gt_sum ASSIGNING <ls_sum>.
+  ENDIF.
+  <ls_sum>-lines = <ls_sum>-lines + 1.
+  IF ps_line-budat < <ls_sum>-budat_min.
+    <ls_sum>-budat_min = ps_line-budat.
+  ENDIF.
+  IF ps_line-budat > <ls_sum>-budat_max.
+    <ls_sum>-budat_max = ps_line-budat.
+  ENDIF.
+
+  READ TABLE gt_plant ASSIGNING FIELD-SYMBOL(<ls_plant>)
+    WITH TABLE KEY werks = ps_sum-werks cur_final = ps_sum-cur_final.
+  IF sy-subrc <> 0.
+    INSERT VALUE #( werks = ps_sum-werks cur_final = ps_sum-cur_final )
+      INTO TABLE gt_plant ASSIGNING <ls_plant>.
+  ENDIF.
+  <ls_plant>-lines = <ls_plant>-lines + 1.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM get_vkorg - sales org company code, address country, T001 data
+*&---------------------------------------------------------------------*
+FORM get_vkorg USING    pv_vkorg TYPE vkorg
+               CHANGING ps_vkorg TYPE ty_vkorg.
+
+  READ TABLE gt_vkorg INTO ps_vkorg WITH TABLE KEY vkorg = pv_vkorg.
+  CHECK sy-subrc <> 0.
+
+  CLEAR ps_vkorg.
+  ps_vkorg-vkorg = pv_vkorg.
+
+  SELECT SINGLE bukrs, adrnr FROM tvko
+    WHERE vkorg = @pv_vkorg
+    INTO @DATA(ls_tvko).
+  IF sy-subrc = 0.
+    ps_vkorg-bukrs = ls_tvko-bukrs.
+    IF ls_tvko-adrnr IS NOT INITIAL.
+      SELECT country FROM adrc
+        WHERE addrnumber = @ls_tvko-adrnr
+        ORDER BY PRIMARY KEY
+        INTO @ps_vkorg-land_adr
+        UP TO 1 ROWS.
+      ENDSELECT.
+    ENDIF.
+    IF ls_tvko-bukrs IS NOT INITIAL.
+      SELECT SINGLE land1, waers FROM t001
+        WHERE bukrs = @ls_tvko-bukrs
+        INTO (@ps_vkorg-land_bukr, @ps_vkorg-waers_bkr).
+    ENDIF.
+  ENDIF.
+
+  INSERT ps_vkorg INTO TABLE gt_vkorg.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM get_t005_waers / get_t001_waers - cached currency lookups
+*&---------------------------------------------------------------------*
+FORM get_t005_waers USING    pv_land1 TYPE land1
+                    CHANGING pv_waers TYPE waers.
+
+  READ TABLE gt_t005 INTO DATA(ls_t005) WITH TABLE KEY land1 = pv_land1.
+  IF sy-subrc <> 0.
+    ls_t005-land1 = pv_land1.
+    SELECT SINGLE waers FROM t005
+      WHERE land1 = @pv_land1
+      INTO @ls_t005-waers.
+    INSERT ls_t005 INTO TABLE gt_t005.
+  ENDIF.
+  pv_waers = ls_t005-waers.
+
+ENDFORM.
+
+FORM get_t001_waers USING    pv_bukrs TYPE bukrs
+                    CHANGING pv_waers TYPE waers.
+
+  READ TABLE gt_t001 INTO DATA(ls_t001) WITH TABLE KEY bukrs = pv_bukrs.
+  IF sy-subrc <> 0.
+    ls_t001-bukrs = pv_bukrs.
+    SELECT SINGLE waers FROM t001
+      WHERE bukrs = @pv_bukrs
+      INTO @ls_t001-waers.
+    INSERT ls_t001 INTO TABLE gt_t001.
+  ENDIF.
+  pv_waers = ls_t001-waers.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM get_rate - M rate plant currency -> currency on BUDAT
+*&---------------------------------------------------------------------*
+*& OK   - rate found, VALID_FROM within P_DAYS before the date
+*& OLD  - rate found but older than P_DAYS (e.g. LTL kept in T005)
+*& NONE - no rate at all
+*& SAME - same currency, no conversion needed
+*&---------------------------------------------------------------------*
+FORM get_rate USING    pv_from   TYPE waers
+                       pv_to     TYPE waers
+                       pv_date   TYPE d
+              CHANGING pv_status TYPE char4
+                       pv_vfrom  TYPE d.
+
+  DATA: ls_rate TYPE ty_rate,
+        lv_rate TYPE tcurr-ukurs.
+
+  CLEAR: pv_status, pv_vfrom.
+
+  IF pv_from = pv_to.
+    pv_status = 'SAME'.
+    RETURN.
+  ENDIF.
+
+  READ TABLE gt_rate INTO ls_rate
+    WITH TABLE KEY fcurr = pv_from tcurr = pv_to datum = pv_date.
+  IF sy-subrc <> 0.
+    ls_rate-fcurr = pv_from.
+    ls_rate-tcurr = pv_to.
+    ls_rate-datum = pv_date.
+
+    CALL FUNCTION 'READ_EXCHANGE_RATE'
+      EXPORTING
+        date             = pv_date
+        foreign_currency = pv_from
+        local_currency   = pv_to
+        type_of_rate     = 'M'
+      IMPORTING
+        exchange_rate    = lv_rate
+        valid_from_date  = ls_rate-vfrom
+      EXCEPTIONS
+        OTHERS           = 1.
+    IF sy-subrc <> 0 OR lv_rate = 0.
+      ls_rate-status = 'NONE'.
+    ELSEIF pv_date - ls_rate-vfrom > p_days.
+      ls_rate-status = 'OLD'.
+    ELSE.
+      ls_rate-status = 'OK'.
+    ENDIF.
+    ls_rate-rate = lv_rate.
+    INSERT ls_rate INTO TABLE gt_rate.
+  ENDIF.
+
+  pv_status = ls_rate-status.
+  pv_vfrom  = ls_rate-vfrom.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM write_output - CSV files + short summary on screen
+*&---------------------------------------------------------------------*
+FORM write_output.
+
+  DATA: lt_out    TYPE string_table,
+        lt_sorted TYPE STANDARD TABLE OF ty_sum WITH EMPTY KEY,
+        lt_plant  TYPE STANDARD TABLE OF ty_plant WITH EMPTY KEY,
+        lv_cnt    TYPE i.
+
+  " Summary
+  lt_sorted = gt_sum.
+  SORT lt_sorted BY werks status source vkorg.
+  APPEND `WERKS;SOURCE;VKORG;LAND1;LAND_SRC;RHCUR;CUR_T005;RATE_T005;` &&
+         `CUR_FINAL;STATUS;LINES;BUDAT_MIN;BUDAT_MAX;SAMPLE_BELNR;GJAHR;RATE_VALID_FROM`
+    TO lt_out.
+  LOOP AT lt_sorted INTO DATA(ls_sum).
+    APPEND |{ ls_sum-werks };{ ls_sum-source };{ ls_sum-vkorg };{ ls_sum-land1 };| &&
+           |{ ls_sum-land_src };{ ls_sum-rhcur };{ ls_sum-cur_t005 };| &&
+           |{ ls_sum-rate_t005 };{ ls_sum-cur_final };{ ls_sum-status };| &&
+           |{ ls_sum-lines };{ ls_sum-budat_min DATE = ISO };| &&
+           |{ ls_sum-budat_max DATE = ISO };{ ls_sum-belnr };{ ls_sum-gjahr };| &&
+           |{ ls_sum-vfrom DATE = ISO }| TO lt_out.
+  ENDLOOP.
+  PERFORM download USING 'FXCHK_SUMMARY.csv' CHANGING lt_out.
+
+  " Plants
+  CLEAR lt_out.
+  APPEND `WERKS;CUR_FINAL;LINES` TO lt_out.
+  lt_plant = gt_plant.
+  SORT lt_plant BY werks cur_final.
+  LOOP AT lt_plant INTO DATA(ls_plant).
+    APPEND |{ ls_plant-werks };{ ls_plant-cur_final };{ ls_plant-lines }| TO lt_out.
+  ENDLOOP.
+  PERFORM download USING 'FXCHK_PLANTS.csv' CHANGING lt_out.
+
+  " Conflicts
+  CLEAR lt_out.
+  APPEND `WERKS;MATNR;CUR_FIRST;VKORG_FIRST;CUR_OTHER;VKORG_OTHER;LINES_OTHER;` &&
+         `SAMPLE_BELNR;GJAHR;BUDAT` TO lt_out.
+  LOOP AT gt_conf INTO DATA(ls_conf).
+    APPEND |{ ls_conf-werks };{ ls_conf-matnr };{ ls_conf-cur_first };| &&
+           |{ ls_conf-vkorg_1st };{ ls_conf-cur_other };{ ls_conf-vkorg };| &&
+           |{ ls_conf-lines };{ ls_conf-belnr };{ ls_conf-gjahr };| &&
+           |{ ls_conf-budat DATE = ISO }| TO lt_out.
+  ENDLOOP.
+  PERFORM download USING 'FXCHK_CONFLICTS.csv' CHANGING lt_out.
+
+  " Screen
+  WRITE: / 'Goods issue lines analysed:', gv_total.
+  ULINE.
+  WRITE: / 'Lines by status:'.
+  DATA(lt_status) = VALUE string_table( FOR s IN gt_sum ( CONV string( s-status ) ) ).
+  SORT lt_status.
+  DELETE ADJACENT DUPLICATES FROM lt_status.
+  LOOP AT lt_status INTO DATA(lv_status).
+    CLEAR lv_cnt.
+    LOOP AT gt_sum INTO ls_sum WHERE status = lv_status.
+      lv_cnt = lv_cnt + ls_sum-lines.
+    ENDLOOP.
+    WRITE: / '  ', lv_status, lv_cnt.
+  ENDLOOP.
+  ULINE.
+  WRITE: / 'Plants x final currency:'.
+  LOOP AT lt_plant INTO ls_plant.
+    WRITE: / '  ', ls_plant-werks, ls_plant-cur_final, ls_plant-lines.
+  ENDLOOP.
+  ULINE.
+  WRITE: / 'Plant + material with more than one currency:', lines( gt_conf ).
+  WRITE: / 'Files written to:', p_dir.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM download - writes one CSV file to P_DIR (UTF-8)
+*&---------------------------------------------------------------------*
+FORM download USING    pv_name TYPE csequence
+              CHANGING pt_out  TYPE string_table.
+
+  DATA lv_file TYPE string.
+
+  lv_file = |{ p_dir }{ gv_sep }{ pv_name }|.
+  cl_gui_frontend_services=>gui_download(
+    EXPORTING
+      filename = lv_file
+      filetype = 'ASC'
+      codepage = '4110'
+    CHANGING
+      data_tab = pt_out
+    EXCEPTIONS
+      OTHERS   = 1 ).
+  IF sy-subrc <> 0.
+    WRITE: / 'Download failed:', lv_file.
+  ENDIF.
+
+ENDFORM.
