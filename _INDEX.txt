@@ -1,0 +1,132 @@
+DDIC export - XP2/600 - AMORIMM - 2026-10-15 14:13:59
+Exported: 129   Errors: 0
+
+DOMA Y0000CO_CURR4                  For Curr and 15 + 4
+DTEL Y0000CO_AC_BSX                 Acum GR/IR
+DTEL Y0000CO_AC_FR1                 Acum Freight
+DTEL Y0000CO_AC_FR3                 Acum Cust
+DTEL Y0000CO_AC_SER                 Acum SER
+DTEL Y0000CO_AC_TOT                 Total Stock Val
+DTEL Y0000CO_AC_WRX                 Acum GR
+DTEL Y0000CO_AC_WRX_IC              AC WRX IC
+DTEL Y0000CO_AVG_BSX                AVG - BSX
+DTEL Y0000CO_AVG_FR1                AVG - FR1
+DTEL Y0000CO_AVG_FR3                AVG - FR3
+DTEL Y0000CO_AVG_GR                 AVG - GR
+DTEL Y0000CO_AVG_SER                AVG - SER
+DTEL Y0000CO_BAL_AC_BSX             AC_BSX
+DTEL Y0000CO_BAL_AC_FR1             AC_FR1
+DTEL Y0000CO_BAL_AC_FR3             AC_FR3
+DTEL Y0000CO_BAL_AC_SER             AC_SER
+DTEL Y0000CO_BAL_AC_TOT             AC_TOT
+DTEL Y0000CO_BAL_AC_WRX             AC_WRX
+DTEL Y0000CO_BAL_AC_WRX_IC          AC_WRX_IC
+DTEL Y0000CO_BAL_PERCENT_BSX        PERCENT_BSX
+DTEL Y0000CO_BAL_PERCENT_FR1        PERCENT_FR1
+DTEL Y0000CO_BAL_PERCENT_FR3        PERCENT_FR3
+DTEL Y0000CO_BAL_PERCENT_GR         PERCENT_GR
+DTEL Y0000CO_BAL_PERCENT_SER        PERCENT_SER
+DTEL Y0000CO_BAL_PER_BSX            PER_BSX
+DTEL Y0000CO_BAL_PER_FR1            PER_FR1
+DTEL Y0000CO_BAL_PER_FR3            PER_FR3
+DTEL Y0000CO_BAL_PER_GR             PER_GR
+DTEL Y0000CO_BAL_PER_GR_IC          PER_GR_IC
+DTEL Y0000CO_BAL_PER_SER            PER_SER
+DTEL Y0000CO_BAL_QT_HPEINH          Price Unit in Local Currency
+DTEL Y0000CO_BAL_QT_INI_PER         QT_INI_PER
+DTEL Y0000CO_BAL_QT_PER             QT_PER
+DTEL Y0000CO_BAL_TOT_QTTY           TOT_QTTY
+DTEL Y0000CO_BAL_VL_PER_BSX         VL_PER_BSX
+DTEL Y0000CO_BAL_VL_PER_FR1         VL_PER_FR1
+DTEL Y0000CO_BAL_VL_PER_FR3         VL_PER_FR3
+DTEL Y0000CO_BAL_VL_PER_GR          VL_PER_GR
+DTEL Y0000CO_BAL_VL_PER_SER         VL_PER_SER
+DTEL Y0000CO_BAL_VL_PER_SUM         VL_PER_SUM
+DTEL Y0000CO_BAL_VL_PRICE           VL_PRICE
+DTEL Y0000CO_BAL_VL_PRICE_PER       VL_PRICE_PER
+DTEL Y0000CO_BAL_VL_PU_BSX          VL_PU_BSX
+DTEL Y0000CO_BAL_VL_PU_FR1          VL_PU_FR1
+DTEL Y0000CO_BAL_VL_PU_FR3          VL_PU_FR3
+DTEL Y0000CO_BAL_VL_PU_GR           VL_PU_GR
+DTEL Y0000CO_BAL_VL_PU_SER          VL_PU_SER
+DTEL Y0000CO_BAL_VL_PU_TOT          VL_PU_TOT
+DTEL Y0000CO_BSV                    BSV Val Trxn
+DTEL Y0000CO_BSV_IC                 BSV IC Val Trxn
+DTEL Y0000CO_BSX                    GR/IR Imp Val Trxn
+DTEL Y0000CO_COGS_CK3_DIFF_PRICE    COGS - Diff Price
+DTEL Y0000CO_COGS_CK3_DIFF_QTTY     DIFF_QTTY
+DTEL Y0000CO_COGS_CK3_DIFF_VAL      COGS - Diff Val
+DTEL Y0000CO_COGS_CK3_PRICE_CKM     COGS - Price CKM
+DTEL Y0000CO_COGS_CK3_PRICE_NEW     COGS - Price New
+DTEL Y0000CO_COGS_CK3_QTTY_CKM      QTTY_CKM
+DTEL Y0000CO_COGS_CK3_QTTY_NEW      QTTY_NEW
+DTEL Y0000CO_COGS_CK3_VAL_CKM       COGS - Val CKM
+DTEL Y0000CO_COGS_CK3_VAL_NEW       COGS - Val New
+DTEL Y0000CO_COGS_ICP               ICP intercompany price
+DTEL Y0000CO_COGS_MATNR_VAS_ITEM    VAS Item
+DTEL Y0000CO_COGS_MATNR_VAS_ROOT    VAS Root
+DTEL Y0000CO_COGS_RULE_TYPE         COGS - Rule Type
+DTEL Y0000CO_COGS_SEQ_ID            Job - Seq ID
+DTEL Y0000CO_COGS_TYPE_REC          Type Rec
+DTEL Y0000CO_FR1                    Freight Val Trxn
+DTEL Y0000CO_FR3                    Cust Val Trxn
+DTEL Y0000CO_FX                     FX
+DTEL Y0000CO_GR                     GR Val Trxn
+DTEL Y0000CO_GR_IC                  GR_IC
+DTEL Y0000CO_HSL                    Bal Tr Crcy
+DTEL Y0000CO_HSL_PER                Trans. Price Per UOM
+DTEL Y0000CO_IND_CARRY              Carry-Forward Indicator (no movement during the period)
+DTEL Y0000CO_KUNNR_VBAK             Sold-to Party
+DTEL Y0000CO_MSL                    Change in Qty
+DTEL Y0000CO_PERCENT_BSX            Percent BSX
+DTEL Y0000CO_PERCENT_FR1            Percent FR1
+DTEL Y0000CO_PERCENT_FR3            Percent FR3
+DTEL Y0000CO_PERCENT_GR             Percent GR
+DTEL Y0000CO_PERCENT_SER            Y0000CO_PERCENT_SER
+DTEL Y0000CO_PERCENT_SUM            Percent SUM
+DTEL Y0000CO_PRD                    PRD
+DTEL Y0000CO_PRD_IC                 PRD IC
+DTEL Y0000CO_PRICE_PU               Price PU
+DTEL Y0000CO_PU_BSX                 GR/IR Imp FX PU
+DTEL Y0000CO_PU_FR1                 Freight per PU
+DTEL Y0000CO_PU_FR3                 Cust per PU
+DTEL Y0000CO_PU_GR                  GR per PU
+DTEL Y0000CO_PU_SER                 SVAS PU
+DTEL Y0000CO_PU_TOT                 MAP Per UOM
+DTEL Y0000CO_PU_TOT_AC              Landed Cost PU
+DTEL Y0000CO_RMSL                   Reference quantity
+DTEL Y0000CO_RUN_ID                 COGS Run ID
+DTEL Y0000CO_SER                    VAS Val Trxn
+DTEL Y0000CO_SER_IC                 SER IC
+DTEL Y0000CO_TOT_QTTY               Total Stock
+DTEL Y0000CO_TSL_PER                Trans. Price Per UOM
+DTEL Y0000CO_TYPE                   Type
+DTEL Y0000CO_UNIT_BSX               GR/IR Imp FX per unit
+DTEL Y0000CO_UNIT_FR1               Freight per Unit
+DTEL Y0000CO_UNIT_FR3               Cust per Unit
+DTEL Y0000CO_UNIT_GR                GR per Unit
+DTEL Y0000CO_UNIT_GR_IC             GR_IC
+DTEL Y0000CO_UNIT_SER               VAS per unit
+DTEL Y0000CO_UNIT_SUM               Landed Cost per unit
+DTEL Y0000CO_VALCHECK               COGS - Validate VALCHECK in Parallel
+DTEL Y0000CO_VALCKM3                COGS - Validate CKM3 in ParallelCKM3 Paral
+DTEL Y0000CO_VBEL2                  Sales Document
+DTEL Y0000CO_VL_PRICE               MAP Per Price Unit
+DTEL Y0000CO_WRX                    WRX
+DTEL Y0000CO_WRX_IC                 WRX IC
+DTEL Y0000CO_WSL                    Bal Tr Crcy
+TABL Y0000CO_COGS                   Y0000CO_COGS
+TABL Y0000CO_COGS_AVG               COGS - Average Values
+TABL Y0000CO_COGS_BAL               COGS - Balance
+TABL Y0000CO_COGS_BKL               COGS - Valuation Class
+TABL Y0000CO_COGS_CK3               COGS - CKM3N
+TABL Y0000CO_COGS_CLS               COGS - Type Rec
+TABL Y0000CO_COGS_CUR               COGS - First Currency cache
+TABL Y0000CO_COGS_DBG               COGS - Debug
+TABL Y0000CO_COGS_DEL               COGS - Deletion Backup
+TABL Y0000CO_COGS_FAM               COGS - VAS relation
+TABL Y0000CO_COGS_ICK               COGS - Check Validation
+TABL Y0000CO_COGS_PER               COGS - Period
+TABL Y0000CO_COGS_QUE               COGS - Queue Job
+TABL Y0000CO_COGS_RUN               COGS - Execution Control
+TABL Y0000CO_COGS_WLI               COGS - Operational execution task list

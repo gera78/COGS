@@ -1,0 +1,11 @@
+DTEL Y0000CO_TSL_PER - Trans. Price Per UOM
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : Trans. Pri
+Medium label     : Trans. PrBal Tr Crcy
+Long label       : Trans. Price Per UOMBal Tr Crcy
+Heading          : Trans. Price Per UOMBal Tr Crcy
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

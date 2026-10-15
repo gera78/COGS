@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_PER_FR3 - PER_FR3
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : PER_FR3
+Medium label     : PER_FR3
+Long label       : PER_FR3
+Heading          : PER_FR3
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19
