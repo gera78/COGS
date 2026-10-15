@@ -26,9 +26,16 @@
 *&   - it is a customer object (Y*/Z*);
 *&   - its name matches S_FOLLOW (default Y0000CO*), when filled;
 *&   - its package (TADIR-DEVCLASS) is in S_DEVC, when filled.
-*& Check tables are only followed with P_CHKT = 'X' - they are the main
-*& source of runaway exports (each one pulls in its own references).
+*& Check tables, currency/quantity reference tables and domain value
+*& tables are only followed with P_CHKT = 'X' - they are the main source
+*& of runaway exports (each one pulls in its own references).
+*& P_LEVEL caps how far references are followed from the starting
+*& objects (level 0 = S_PROG / S_TABL..S_TTYP; 1 = their field data
+*& elements and includes; 2 = the domains of those data elements...).
 *& Objects named explicitly in S_TABL..S_TTYP are always exported.
+*&
+*& Recommended run for a project: S_PROG = the project's programs only,
+*& S_TABL..S_TTYP empty, P_DEEP = 'X', P_LEVEL = 2, P_CHKT = ' '.
 *&
 *& An _INDEX.txt listing every exported object is written as well.
 *&
@@ -39,7 +46,8 @@
 *&   S_DTEL  'Data elements'           S_DOMA 'Domains'
 *&   S_TTYP  'Table types'             P_DEEP 'Follow references'
 *&   S_FOLLOW 'Follow only names'      S_DEVC 'Follow only packages'
-*&   P_CHKT  'Follow check tables'     P_STD  'Include SAP standard'
+*&   P_CHKT  'Follow check tables'     P_LEVEL 'Max. reference level'
+*&   P_STD   'Include SAP standard'
 *&   P_LANGU 'Language'                P_DIR  'Target folder (PC)'
 *&---------------------------------------------------------------------*
 REPORT y0000_ddic_export.
@@ -48,6 +56,10 @@ TYPES: BEGIN OF ty_obj,
          objtype TYPE c LENGTH 4,          " TABL / DTEL / DOMA / TTYP
          objname TYPE ddobjname,
        END OF ty_obj,
+       BEGIN OF ty_todo.
+         INCLUDE TYPE ty_obj.
+TYPES:   level TYPE i,
+       END OF ty_todo,
        tt_obj_sorted TYPE SORTED TABLE OF ty_obj
                      WITH UNIQUE KEY objtype objname,
        tt_names      TYPE STANDARD TABLE OF ddobjname WITH EMPTY KEY.
@@ -59,7 +71,8 @@ DATA: gv_progname TYPE trdir-name,
       gv_typename TYPE dd40l-typename,
       gv_devclass TYPE tadir-devclass.
 
-DATA: gt_todo  TYPE STANDARD TABLE OF ty_obj WITH EMPTY KEY,
+DATA: gt_todo  TYPE STANDARD TABLE OF ty_todo WITH EMPTY KEY,
+      gv_level TYPE i VALUE -1,          " level of the object being exported
       gt_done  TYPE tt_obj_sorted,
       gt_index TYPE string_table,
       gv_sep   TYPE c LENGTH 1,
@@ -81,7 +94,8 @@ SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE TEXT-b02.
   PARAMETERS: p_deep  AS CHECKBOX DEFAULT 'X'.
   SELECT-OPTIONS: s_follow FOR gv_tabname DEFAULT 'Y0000CO*' OPTION CP SIGN I,
                   s_devc   FOR gv_devclass.
-  PARAMETERS: p_chkt  AS CHECKBOX DEFAULT ' ',
+  PARAMETERS: p_level TYPE i DEFAULT 2,
+              p_chkt  AS CHECKBOX DEFAULT ' ',
               p_std   AS CHECKBOX DEFAULT ' ',
               p_langu TYPE sy-langu DEFAULT sy-langu,
               p_dir   TYPE string LOWER CASE OBLIGATORY.
@@ -288,14 +302,18 @@ FORM add_obj USING pv_type  TYPE ty_obj-objtype
                    pv_name  TYPE csequence
                    pv_force TYPE abap_bool.
 
-  DATA: ls_obj TYPE ty_obj,
-        lv_ok  TYPE abap_bool.
+  DATA: ls_obj  TYPE ty_obj,
+        ls_todo TYPE ty_todo,
+        lv_ok   TYPE abap_bool.
 
   CHECK pv_name IS NOT INITIAL.
   ls_obj-objtype = pv_type.
   ls_obj-objname = pv_name.
 
+  " Starting objects are queued with GV_LEVEL = -1 (level 0); a
+  " reference found while exporting level N becomes level N + 1
   IF pv_force = abap_false.
+    CHECK gv_level + 1 <= p_level.
     PERFORM check_follow USING ls_obj-objtype ls_obj-objname CHANGING lv_ok.
     CHECK lv_ok = abap_true.
   ENDIF.
@@ -306,7 +324,9 @@ FORM add_obj USING pv_type  TYPE ty_obj-objtype
   CHECK sy-subrc <> 0.
 
   INSERT ls_obj INTO TABLE gt_done.
-  APPEND ls_obj TO gt_todo.
+  MOVE-CORRESPONDING ls_obj TO ls_todo.
+  ls_todo-level = gv_level + 1.
+  APPEND ls_todo TO gt_todo.
 
 ENDFORM.
 
@@ -357,6 +377,7 @@ FORM process_worklist.
 
   WHILE lv_idx <= lines( gt_todo ).
     READ TABLE gt_todo INDEX lv_idx INTO DATA(ls_obj).
+    gv_level = ls_obj-level.
     CASE ls_obj-objtype.
       WHEN 'TABL'.
         PERFORM export_tabl USING ls_obj-objname.
@@ -462,7 +483,9 @@ FORM export_tabl USING pv_name TYPE ddobjname.
       IF p_chkt = abap_true AND ls_f-checktable <> '*'.
         PERFORM add_ref USING ls_f-checktable.
       ENDIF.
-      PERFORM add_ref USING ls_f-reftable.
+      IF p_chkt = abap_true.
+        PERFORM add_ref USING ls_f-reftable.
+      ENDIF.
     ENDIF.
 
   ENDLOOP.
@@ -606,7 +629,7 @@ FORM export_doma USING pv_name TYPE ddobjname.
     ENDLOOP.
   ENDIF.
 
-  IF p_deep = abap_true.
+  IF p_deep = abap_true AND p_chkt = abap_true.
     PERFORM add_ref USING ls_dd01v-entitytab.
   ENDIF.
 
