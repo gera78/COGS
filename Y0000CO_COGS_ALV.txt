@@ -136,6 +136,15 @@ FORM adjust_salv_columns USING pr_salv TYPE REF TO cl_salv_table.
 
   set_col 'AC_WRX_IC'     'GR Inv Curr Acc'.
 
+  set_col 'GI_CURR'        'GI Plant Curr'.
+  set_col 'MRATE'          'M Rate'.
+  set_col 'GI_MRATE'       'GI Conv. Plant Curr'.
+  set_col 'GI_INVCURR'     'GI Original'.
+  set_col 'GI_MRATE_ACC'   'Acum GI Converted'.
+  set_col 'GI_INVCURR_ACC' 'Acum GI Original'.
+  set_col 'GI_FX'          'GI FX'.
+  set_col 'DOC_FX'         'Document FX'.
+
   set_col 'PU_GR'         'GR per PU'.
   set_col 'PU_FR1'        'Freight per PU'.
   set_col 'PU_FR3'        'Cust per PU'.
@@ -349,6 +358,51 @@ FORM build_field_catalog.
   gs_fcat-fieldname   = 'AC_WRX_IC'.
   gs_fcat-coltext     = 'GR Inv Curr Acc'.
   gs_fcat-decimals_o  = 2.   " <-- define casas decimais
+  APPEND gs_fcat TO gt_fcat.
+
+  " GI FX (goods issues of the companies in GR_FX_BUKRS)
+  add_fcat: 'GI_CURR'  'GI Plant Curr'.
+
+  CLEAR gs_fcat.
+  gs_fcat-fieldname   = 'MRATE'.
+  gs_fcat-coltext     = 'M Rate'.
+  gs_fcat-decimals_o  = 5.
+  APPEND gs_fcat TO gt_fcat.
+
+  CLEAR gs_fcat.
+  gs_fcat-fieldname   = 'GI_MRATE'.
+  gs_fcat-coltext     = 'GI Conv. Plant Curr'.
+  gs_fcat-decimals_o  = 2.
+  APPEND gs_fcat TO gt_fcat.
+
+  CLEAR gs_fcat.
+  gs_fcat-fieldname   = 'GI_INVCURR'.
+  gs_fcat-coltext     = 'GI Original'.
+  gs_fcat-decimals_o  = 2.
+  APPEND gs_fcat TO gt_fcat.
+
+  CLEAR gs_fcat.
+  gs_fcat-fieldname   = 'GI_MRATE_ACC'.
+  gs_fcat-coltext     = 'Acum GI Converted'.
+  gs_fcat-decimals_o  = 2.
+  APPEND gs_fcat TO gt_fcat.
+
+  CLEAR gs_fcat.
+  gs_fcat-fieldname   = 'GI_INVCURR_ACC'.
+  gs_fcat-coltext     = 'Acum GI Original'.
+  gs_fcat-decimals_o  = 2.
+  APPEND gs_fcat TO gt_fcat.
+
+  CLEAR gs_fcat.
+  gs_fcat-fieldname   = 'GI_FX'.
+  gs_fcat-coltext     = 'GI FX'.
+  gs_fcat-decimals_o  = 5.
+  APPEND gs_fcat TO gt_fcat.
+
+  CLEAR gs_fcat.
+  gs_fcat-fieldname   = 'DOC_FX'.
+  gs_fcat-coltext     = 'Document FX'.
+  gs_fcat-decimals_o  = 5.
   APPEND gs_fcat TO gt_fcat.
 
 

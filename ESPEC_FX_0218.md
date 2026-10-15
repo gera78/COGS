@@ -117,7 +117,7 @@ Campos adicionados no fim de tabelas transparentes: a ativação ajusta a tabela
 ### F02 (Y0000CO_COGS_F02)
 
 - `save_cogs_output`, `save_precision_balance`, backup para DEL: **sem alteração** – usam MOVE-CORRESPONDING, os campos novos passam automaticamente.
-- Exibição do log de FX ao fim do processamento (mensagens no job log em background).
+- Sem alteração no F02. O log de FX (linhas sem taxa, planta sem moeda, estorno sem original) fica em `GT_FX_LOG` e, em background, cada ocorrência vai para o job log (mensagem 00/398, uma por planta + documento + motivo).
 
 ### ALV (Y0000CO_COGS_ALV)
 

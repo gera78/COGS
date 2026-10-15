@@ -194,6 +194,21 @@ FORM append_carryforward_line USING p_type_rec TYPE y0000co_cogs-type_rec
          <fs_output>-bsx, <fs_output>-ser, <fs_output>-msl,
          <fs_output>-hsl, <fs_output>-wsl.
 
+  " GI FX balance carried from Y0000CO_COGS_BAL (loaded above)
+  PERFORM fx_init_scope.
+  IF p_bukrs IN gr_fx_bukrs.
+    IF gv_gi_curr IS INITIAL.
+      PERFORM fx_get_plant_currency USING p_werks CHANGING gv_gi_curr.
+    ENDIF.
+    <fs_output>-gi_curr        = gv_gi_curr.
+    <fs_output>-gi_mrate_acc   = gv_gi_mrate_acc.
+    <fs_output>-gi_invcurr_acc = gv_gi_invcurr_acc.
+    PERFORM fx_ratio USING gv_gi_mrate_acc gv_gi_invcurr_acc
+                     CHANGING <fs_output>-gi_fx.
+  ELSE.
+    CLEAR: gv_gi_curr, gv_gi_mrate_acc, gv_gi_invcurr_acc.
+  ENDIF.
+
   " also feeds gt_precision, otherwise Y0000CO_COGS_BAL never receives
   " this period - the lookup for the next month still finds the
   " correct value (it skips to the last real one), but leaves a gap
@@ -220,6 +235,9 @@ FORM append_carryforward_line USING p_type_rec TYPE y0000co_cogs-type_rec
     percent_ser    = gv_percent_ser
     vl_price       = gv_vl_price
     vl_price_per   = gv_vl_price_per
+    gi_curr        = gv_gi_curr
+    gi_mrate_acc   = gv_gi_mrate_acc
+    gi_invcurr_acc = gv_gi_invcurr_acc
   ) TO gt_precision.
 
 ENDFORM.
@@ -1140,6 +1158,7 @@ FORM clear_var_accumulated.
 
   CLEAR: gv_vl_per_gr, gv_vl_per_fr1, gv_vl_per_fr3, gv_vl_per_bsx, gv_vl_per_ser, gv_vl_per_sum.
   CLEAR: gv_percent_gr  , gv_percent_fr1    , gv_percent_fr3, gv_percent_bsx, gv_percent_ser.
+  CLEAR: gv_gi_curr, gv_gi_mrate_acc, gv_gi_invcurr_acc.
 ENDFORM.
 
 FORM clear_var_period.
@@ -1176,7 +1195,8 @@ FORM clear_variables_acdoca.
          gv_buzei , gv_blart  , gv_ktosl, gv_awitem     , gv_awitgrp,
          gv_bukrs , gv_rhcur  , gv_rwcur, gv_mlptyp     , gv_mlcateg,
          gv_budat , gv_1stcur , gv_inv_mov_categ        , gv_bp,
-         gv_lifnr , gv_kunnr  , gv_awref, gv_aworg      , gv_bklas.
+         gv_lifnr , gv_kunnr  , gv_awref, gv_aworg      , gv_bklas,
+         gv_xreversing.
 
 ENDFORM.
 
@@ -1481,6 +1501,8 @@ FORM fill_out_item.
 
   gs_out_item-fx            = gv_vl_fx.
 
+  PERFORM fx_calc_item.
+
   IF lv_print IS NOT INITIAL.
 
     gs_out_item-unit_gr       = gv_vl_per_gr.
@@ -1701,6 +1723,14 @@ FORM fill_out_period.
     gs_out_per-fx           = 0.
   ENDIF.
 
+  IF gv_fx_active = abap_true.
+    gs_out_per-gi_curr        = gv_gi_curr.
+    gs_out_per-gi_mrate_acc   = gv_gi_mrate_acc.
+    gs_out_per-gi_invcurr_acc = gv_gi_invcurr_acc.
+    PERFORM fx_ratio USING gv_gi_mrate_acc gv_gi_invcurr_acc
+                     CHANGING gs_out_per-gi_fx.
+  ENDIF.
+
   gs_out_per-ac_fr1       = gv_acum_fr1 .
   gs_out_per-ac_fr3       = gv_acum_fr3 .
   gs_out_per-ac_bsx       = gv_acum_bsx .
@@ -1758,6 +1788,9 @@ FORM fill_out_period.
           vl_pu_bsx      = gv_vl_pu_bsx
           vl_pu_ser      = gv_vl_pu_ser
           vl_pu_tot      = gv_vl_pu_tot
+          gi_curr        = gv_gi_curr
+          gi_mrate_acc   = gv_gi_mrate_acc
+          gi_invcurr_acc = gv_gi_invcurr_acc
         ) TO gt_precision.
 
       APPEND gs_out_per TO gt_out.
@@ -4528,6 +4561,10 @@ FORM load_opening_balance
     gv_vl_price     = ls_balance-vl_price.
     gv_vl_price_per = ls_balance-vl_price_per.
 
+    gv_gi_curr        = ls_balance-gi_curr.
+    gv_gi_mrate_acc   = ls_balance-gi_mrate_acc.
+    gv_gi_invcurr_acc = ls_balance-gi_invcurr_acc.
+
     p_found = abap_true.
 
   ENDIF.
@@ -4933,6 +4970,7 @@ FORM process_data.
     PERFORM clear_var_pivot.
     PERFORM clear_var_period.
     PERFORM initialize_accumulated_var.
+    PERFORM fx_init_material.
     PERFORM clear_variables_acdoca.
     CLEAR gv_maktx.
 
@@ -5227,6 +5265,7 @@ FORM set_variables_acdoca.
     gv_budat          = <fs_acdoca>-budat.
     gv_blart          = <fs_acdoca>-blart.
     gv_ktosl          = <fs_acdoca>-ktosl.
+    gv_xreversing     = <fs_acdoca>-xreversing.
 
     " BKLAS is not a real ACDOCA field (<fs_acdoca>-bklas never comes
     " populated from the database). From now on the source is
@@ -5283,5 +5322,282 @@ FORM update_percent.
   ELSE.
     gv_percent_gr   = 1.
   ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& GI FX - goods issues of the companies in GR_FX_BUKRS (see TOP)
+*&---------------------------------------------------------------------*
+*& GI_CURR = currency of the plant country. Each goods issue is
+*& converted from RHCUR to GI_CURR with the M rate of its posting date
+*& (reversals: rate of the reversed document, so both net to zero).
+*& Converted and original values are accumulated per material and
+*& carried in Y0000CO_COGS_BAL; GI_FX = converted / original.
+*&---------------------------------------------------------------------*
+
+FORM fx_init_scope.
+
+  CHECK gr_fx_bukrs IS INITIAL.
+
+  gr_fx_bukrs = VALUE #( ( sign = 'I' option = 'EQ' low = '0218' ) ).
+  gr_fx_blart = VALUE #( ( sign = 'I' option = 'EQ' low = 'WL' ) ).
+
+ENDFORM.
+
+FORM fx_init_material.
+
+  " Runs after INITIALIZE_ACCUMULATED_VAR: GV_GI_* already hold the
+  " balance from Y0000CO_COGS_BAL (delta mode) or are cleared.
+  PERFORM fx_init_scope.
+
+  CLEAR gv_fx_active.
+
+  IF <fs_result>-bukrs NOT IN gr_fx_bukrs.
+    CLEAR: gv_gi_curr, gv_gi_mrate_acc, gv_gi_invcurr_acc.
+    RETURN.
+  ENDIF.
+
+  gv_fx_active = abap_true.
+
+  " Once determined the currency is definitive - the balance one wins
+  IF gv_gi_curr IS INITIAL.
+    PERFORM fx_get_plant_currency USING <fs_result>-werks CHANGING gv_gi_curr.
+  ENDIF.
+
+ENDFORM.
+
+FORM fx_get_plant_currency USING    pv_werks TYPE werks_d
+                           CHANGING pv_waers TYPE waers.
+
+  DATA ls_plant TYPE ty_fx_plant.
+
+  READ TABLE gt_fx_plant INTO ls_plant WITH TABLE KEY werks = pv_werks.
+
+  IF sy-subrc <> 0.
+
+    ls_plant-werks = pv_werks.
+
+    SELECT SINGLE t5~waers
+      FROM t001w AS w
+      INNER JOIN t005 AS t5
+        ON t5~land1 = w~land1
+      WHERE w~werks = @pv_werks
+      INTO @ls_plant-waers.
+
+    INSERT ls_plant INTO TABLE gt_fx_plant.
+
+  ENDIF.
+
+  pv_waers = ls_plant-waers.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM fx_get_rate - M rate for 1 unit of PV_FROM in PV_TO on PV_DATE
+*&---------------------------------------------------------------------*
+*& READ_EXCHANGE_RATE returns the last rate before the date, which can
+*& be stale (e.g. a currency no longer maintained) - only rates not
+*& older than GC_FX_RATE_MAX_AGE days are accepted (PV_VALID).
+*&---------------------------------------------------------------------*
+FORM fx_get_rate USING    pv_from  TYPE waers
+                          pv_to    TYPE waers
+                          pv_date  TYPE d
+                 CHANGING pv_rate  TYPE ty_num
+                          pv_valid TYPE abap_bool.
+
+  DATA: ls_rate  TYPE ty_fx_rate,
+        lv_ukurs TYPE tcurr-ukurs,
+        lv_ffact TYPE tcurr-ffact,
+        lv_tfact TYPE tcurr-tfact,
+        lv_vfrom TYPE d.
+
+  CLEAR: pv_rate, pv_valid.
+
+  IF pv_from = pv_to.
+    pv_rate  = 1.
+    pv_valid = abap_true.
+    RETURN.
+  ENDIF.
+
+  READ TABLE gt_fx_rate INTO ls_rate
+    WITH TABLE KEY fcurr = pv_from tcurr = pv_to datum = pv_date.
+
+  IF sy-subrc <> 0.
+
+    ls_rate-fcurr = pv_from.
+    ls_rate-tcurr = pv_to.
+    ls_rate-datum = pv_date.
+
+    CALL FUNCTION 'READ_EXCHANGE_RATE'
+      EXPORTING
+        date             = pv_date
+        foreign_currency = pv_from
+        local_currency   = pv_to
+        type_of_rate     = gc_fx_rate_type
+      IMPORTING
+        exchange_rate    = lv_ukurs
+        foreign_factor   = lv_ffact
+        local_factor     = lv_tfact
+        valid_from_date  = lv_vfrom
+      EXCEPTIONS
+        OTHERS           = 1.
+
+    IF sy-subrc = 0 AND lv_ukurs <> 0 AND lv_ffact <> 0 AND lv_tfact <> 0
+       AND pv_date - lv_vfrom <= gc_fx_rate_max_age.
+
+      " Direct quotation:   FFACT units of FROM = UKURS * TFACT units of TO
+      " Indirect quotation: negative UKURS, TFACT units of TO = |UKURS| * FFACT units of FROM
+      IF lv_ukurs > 0.
+        ls_rate-rate = CONV ty_num( lv_ukurs ) * lv_tfact / lv_ffact.
+      ELSE.
+        ls_rate-rate = CONV ty_num( lv_tfact ) / ( abs( lv_ukurs ) * lv_ffact ).
+      ENDIF.
+      ls_rate-valid = abap_true.
+
+    ENDIF.
+
+    INSERT ls_rate INTO TABLE gt_fx_rate.
+
+  ENDIF.
+
+  pv_rate  = ls_rate-rate.
+  pv_valid = ls_rate-valid.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM fx_get_original_budat - posting date of the reversed document
+*&---------------------------------------------------------------------*
+*& The reversal document points to the original in BKPF-STBLG/STJAH.
+*& Returns initial when the original is not found.
+*&---------------------------------------------------------------------*
+FORM fx_get_original_budat USING    pv_bukrs TYPE bukrs
+                                    pv_belnr TYPE belnr_d
+                                    pv_gjahr TYPE gjahr
+                           CHANGING pv_budat TYPE budat.
+
+  DATA ls_rev TYPE ty_fx_rev.
+
+  READ TABLE gt_fx_rev INTO ls_rev
+    WITH TABLE KEY bukrs = pv_bukrs belnr = pv_belnr gjahr = pv_gjahr.
+
+  IF sy-subrc <> 0.
+
+    ls_rev-bukrs = pv_bukrs.
+    ls_rev-belnr = pv_belnr.
+    ls_rev-gjahr = pv_gjahr.
+
+    SELECT SINGLE o~budat
+      FROM bkpf AS r
+      INNER JOIN bkpf AS o
+        ON  o~bukrs = r~bukrs
+        AND o~belnr = r~stblg
+        AND o~gjahr = r~stjah
+      WHERE r~bukrs = @pv_bukrs
+        AND r~belnr = @pv_belnr
+        AND r~gjahr = @pv_gjahr
+      INTO @ls_rev-budat.
+
+    INSERT ls_rev INTO TABLE gt_fx_rev.
+
+  ENDIF.
+
+  pv_budat = ls_rev-budat.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM fx_calc_item - GI FX fields of the item being flushed
+*&---------------------------------------------------------------------*
+*& Called by FILL_OUT_ITEM before the item is appended, while GV_* still
+*& hold the values of that item. Only goods issues of in-scope
+*& companies and only in the final pass (not in the allocation pass).
+*&---------------------------------------------------------------------*
+FORM fx_calc_item.
+
+  DATA: lv_rate  TYPE ty_num,
+        lv_valid TYPE abap_bool,
+        lv_date  TYPE budat,
+        lv_text  TYPE char80.
+
+  CHECK gv_fx_active = abap_true
+    AND gv_avg IS INITIAL
+    AND gv_blart IN gr_fx_blart.
+
+  PERFORM fx_ratio USING gv_vl_hsl gv_vl_wsl CHANGING gs_out_item-doc_fx.
+
+  IF gv_gi_curr IS INITIAL.
+    lv_text = |No country currency for plant { gv_werks }|.
+    PERFORM fx_log USING lv_text.
+    RETURN.
+  ENDIF.
+
+  " Reversal: rate of the reversed document, so original + reversal
+  " net to zero in both accumulators
+  lv_date = gv_budat.
+  IF gv_xreversing = abap_true.
+    PERFORM fx_get_original_budat USING gv_bukrs gv_belnr gv_gjahr
+                                  CHANGING lv_date.
+    IF lv_date IS INITIAL.
+      lv_date = gv_budat.
+      lv_text = 'Reversal: original document not found, own date used'.
+      PERFORM fx_log USING lv_text.
+    ENDIF.
+  ENDIF.
+
+  PERFORM fx_get_rate USING gv_rhcur gv_gi_curr lv_date
+                      CHANGING lv_rate lv_valid.
+
+  IF lv_valid = abap_false.
+    lv_text = |No M rate { gv_rhcur }->{ gv_gi_curr } on { lv_date DATE = ISO } - not accumulated|.
+    PERFORM fx_log USING lv_text.
+    RETURN.
+  ENDIF.
+
+  gv_gi_mrate_acc   = gv_gi_mrate_acc   + gv_vl_gr * lv_rate.
+  gv_gi_invcurr_acc = gv_gi_invcurr_acc + gv_vl_gr.
+
+  gs_out_item-gi_curr        = gv_gi_curr.
+  gs_out_item-mrate          = lv_rate.
+  gs_out_item-gi_mrate       = gv_vl_gr * lv_rate.
+  gs_out_item-gi_invcurr     = gv_vl_gr.
+  gs_out_item-gi_mrate_acc   = gv_gi_mrate_acc.
+  gs_out_item-gi_invcurr_acc = gv_gi_invcurr_acc.
+
+  PERFORM fx_ratio USING gv_gi_mrate_acc gv_gi_invcurr_acc
+                   CHANGING gs_out_item-gi_fx.
+
+ENDFORM.
+
+FORM fx_ratio USING    pv_num   TYPE ty_num
+                       pv_den   TYPE ty_num
+              CHANGING pv_ratio TYPE ty_num.
+
+  IF pv_den = 0.
+    pv_ratio = 0.
+  ELSE.
+    pv_ratio = pv_num / pv_den.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM fx_log - one entry per plant / document / text; in background
+*& it also goes to the job log
+*&---------------------------------------------------------------------*
+FORM fx_log USING pv_text TYPE char80.
+
+  DATA ls_log TYPE ty_fx_log.
+
+  ls_log-werks = gv_werks.
+  ls_log-belnr = gv_belnr.
+  ls_log-gjahr = gv_gjahr.
+  ls_log-text  = pv_text.
+
+  INSERT ls_log INTO TABLE gt_fx_log.
+
+  CHECK sy-subrc = 0 AND sy-batch = abap_true.
+
+  MESSAGE s398(00) WITH 'GI FX' ls_log-werks ls_log-belnr ls_log-text(50).
 
 ENDFORM.
