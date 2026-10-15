@@ -1,0 +1,464 @@
+*&---------------------------------------------------------------------*
+*& Report Y0000CO_COGS_FX_DDIC
+*&---------------------------------------------------------------------*
+*& One-off helper: creates the DDIC objects of the GI FX change
+*& (see ESPEC_FX_0218.md) - run in the DEVELOPMENT system only.
+*&
+*&   1. 9 data elements, copied from Y0000CO_FX (D34N, no domain) with
+*&      their own texts.
+*&   2. New fields appended at the end of Y0000CO_COGS, Y0000CO_COGS_DEL
+*&      and Y0000CO_COGS_BAL, with the currency references.
+*&   3. Activation of everything, objects recorded in P_TRKORR.
+*&
+*& Safe to run more than once: existing data elements / fields are
+*& skipped. P_TEST = 'X' only lists what would be done.
+*& If a table activation returns RC 8 (database adjustment needed),
+*& finish it in SE14 ("Activate and adjust database", keep data).
+*&
+*& Selection texts:
+*&   P_DEVC 'Package (new data elements)'  P_TRKORR 'Transport request'
+*&   P_TEST 'Test run (no changes)'
+*&---------------------------------------------------------------------*
+REPORT y0000co_cogs_fx_ddic.
+
+TYPES: BEGIN OF ty_dtel_def,
+         name TYPE rollname,
+         text TYPE as4text,
+         s    TYPE scrtext_s,
+         m    TYPE scrtext_m,
+         l    TYPE scrtext_l,
+         h    TYPE reptext,
+       END OF ty_dtel_def,
+       BEGIN OF ty_field_def,
+         tabname   TYPE tabname,
+         fieldname TYPE fieldname,
+         rollname  TYPE rollname,
+         reffield  TYPE fieldname,   " currency reference in the same table
+       END OF ty_field_def,
+       ty_field_tab TYPE STANDARD TABLE OF ty_field_def WITH EMPTY KEY.
+
+CONSTANTS gc_template TYPE rollname VALUE 'Y0000CO_FX'.
+
+DATA: gt_dtel  TYPE STANDARD TABLE OF ty_dtel_def WITH EMPTY KEY,
+      gt_field TYPE ty_field_tab,
+      gv_error TYPE abap_bool.
+
+PARAMETERS: p_devc   TYPE devclass OBLIGATORY,
+            p_trkorr TYPE trkorr,
+            p_test   AS CHECKBOX DEFAULT 'X'.
+
+INITIALIZATION.
+  " Default package = package of Y0000CO_COGS
+  SELECT SINGLE devclass FROM tadir
+    WHERE pgmid = 'R3TR' AND object = 'TABL' AND obj_name = 'Y0000CO_COGS'
+    INTO @p_devc.
+
+START-OF-SELECTION.
+
+  IF p_test = abap_false AND p_devc <> '$TMP' AND p_trkorr IS INITIAL.
+    MESSAGE 'Enter the transport request (or use package $TMP)' TYPE 'S'
+      DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  PERFORM fill_definitions.
+
+  DATA(lv_mode) = COND string( WHEN p_test = abap_true THEN `GI FX DDIC - TEST RUN`
+                               ELSE `GI FX DDIC - UPDATE RUN` ).
+  WRITE: / lv_mode,
+         / 'Package:', p_devc, 'Request:', p_trkorr.
+  ULINE.
+
+  PERFORM create_data_elements.
+
+  IF gv_error = abap_true.
+    WRITE: / 'Errors in the data elements - tables not processed.'.
+    RETURN.
+  ENDIF.
+
+  PERFORM extend_table USING 'Y0000CO_COGS'.
+  PERFORM extend_table USING 'Y0000CO_COGS_DEL'.
+  PERFORM extend_table USING 'Y0000CO_COGS_BAL'.
+
+  ULINE.
+  IF gv_error = abap_true.
+    WRITE: / 'Finished WITH ERRORS - see the lines above.'.
+  ELSE.
+    WRITE: / 'Finished.'.
+  ENDIF.
+
+*&---------------------------------------------------------------------*
+*& FORM fill_definitions - objects of the change
+*&---------------------------------------------------------------------*
+FORM fill_definitions.
+
+  gt_dtel = VALUE #(
+    ( name = 'Y0000CO_MRATE'          text = 'M Rate RHCUR to plant currency'
+      s = 'M Rate'     m = 'M Rate GI'          l = 'M Rate Plant Currency'            h = 'M Rate' )
+    ( name = 'Y0000CO_GI_MRATE'       text = 'GI converted to plant currency'
+      s = 'GI MRate'   m = 'GI Conv. Plant Cur' l = 'GI Converted Plant Currency'      h = 'GI Plant Curr' )
+    ( name = 'Y0000CO_GI_INVCURR'     text = 'GI original value'
+      s = 'GI Orig.'   m = 'GI Original Value'  l = 'GI Original Value'                h = 'GI Original' )
+    ( name = 'Y0000CO_GI_MRATE_ACC'   text = 'Accumulated GI converted to plant currency'
+      s = 'Acum GI Cv' m = 'Acum GI Converted'  l = 'Acum GI Converted Plant Currency' h = 'Acum GI Conv' )
+    ( name = 'Y0000CO_GI_INVCURR_ACC' text = 'Accumulated GI original value'
+      s = 'Acum GI Or' m = 'Acum GI Original'   l = 'Acum GI Original Value'           h = 'Acum GI Orig' )
+    ( name = 'Y0000CO_GI_FX'          text = 'GI FX - weighted average M rate'
+      s = 'GI FX'      m = 'GI FX (M Rate Avg)' l = 'GI FX Weighted M Rate'            h = 'GI FX' )
+    ( name = 'Y0000CO_DOC_FX'         text = 'Document FX HSL / WSL'
+      s = 'Doc FX'     m = 'Document FX'        l = 'Document FX HSL/WSL'              h = 'Doc FX' )
+    ( name = 'Y0000CO_BAL_GI_MRATE_ACC'   text = 'Accumulated GI converted to plant currency'
+      s = 'Acum GI Cv' m = 'Acum GI Converted'  l = 'Acum GI Converted Plant Currency' h = 'Acum GI Conv' )
+    ( name = 'Y0000CO_BAL_GI_INVCURR_ACC' text = 'Accumulated GI original value'
+      s = 'Acum GI Or' m = 'Acum GI Original'   l = 'Acum GI Original Value'           h = 'Acum GI Orig' ) ).
+
+  " Y0000CO_COGS and Y0000CO_COGS_DEL get the same 8 fields
+  DATA(lt_cogs) = VALUE ty_field_tab(
+    ( fieldname = 'GI_CURR'        rollname = 'WAERS' )
+    ( fieldname = 'MRATE'          rollname = 'Y0000CO_MRATE' )
+    ( fieldname = 'GI_MRATE'       rollname = 'Y0000CO_GI_MRATE'       reffield = 'GI_CURR' )
+    ( fieldname = 'GI_INVCURR'     rollname = 'Y0000CO_GI_INVCURR'     reffield = 'RHCUR' )
+    ( fieldname = 'GI_MRATE_ACC'   rollname = 'Y0000CO_GI_MRATE_ACC'   reffield = 'GI_CURR' )
+    ( fieldname = 'GI_INVCURR_ACC' rollname = 'Y0000CO_GI_INVCURR_ACC' reffield = 'RHCUR' )
+    ( fieldname = 'GI_FX'          rollname = 'Y0000CO_GI_FX' )
+    ( fieldname = 'DOC_FX'         rollname = 'Y0000CO_DOC_FX' ) ).
+
+  LOOP AT lt_cogs INTO DATA(ls_cogs).
+    ls_cogs-tabname = 'Y0000CO_COGS'.
+    APPEND ls_cogs TO gt_field.
+    ls_cogs-tabname = 'Y0000CO_COGS_DEL'.
+    APPEND ls_cogs TO gt_field.
+  ENDLOOP.
+
+  APPEND VALUE #( tabname = 'Y0000CO_COGS_BAL' fieldname = 'GI_CURR'
+                  rollname = 'WAERS' ) TO gt_field.
+  APPEND VALUE #( tabname = 'Y0000CO_COGS_BAL' fieldname = 'GI_MRATE_ACC'
+                  rollname = 'Y0000CO_BAL_GI_MRATE_ACC' reffield = 'GI_CURR' ) TO gt_field.
+  APPEND VALUE #( tabname = 'Y0000CO_COGS_BAL' fieldname = 'GI_INVCURR_ACC'
+                  rollname = 'Y0000CO_BAL_GI_INVCURR_ACC' reffield = 'RHCUR' ) TO gt_field.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM create_data_elements - copy of the template with new texts
+*&---------------------------------------------------------------------*
+FORM create_data_elements.
+
+  DATA: ls_tpl   TYPE dd04v,
+        ls_dd04v TYPE dd04v,
+        lv_rc    TYPE sy-subrc.
+
+  CALL FUNCTION 'DDIF_DTEL_GET'
+    EXPORTING
+      name          = gc_template
+      state         = 'A'
+      langu         = sy-langu
+    IMPORTING
+      dd04v_wa      = ls_tpl
+    EXCEPTIONS
+      illegal_input = 1
+      OTHERS        = 2.
+  IF sy-subrc <> 0 OR ls_tpl-rollname IS INITIAL.
+    WRITE: / 'Template data element', gc_template, 'not found.'.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  LOOP AT gt_dtel INTO DATA(ls_def).
+
+    SELECT SINGLE rollname FROM dd04l
+      WHERE rollname = @ls_def-name AND as4local = 'A'
+      INTO @DATA(lv_exists).
+    IF sy-subrc = 0.
+      WRITE: / 'DTEL', ls_def-name, 'already exists - skipped'.
+      CONTINUE.
+    ENDIF.
+
+    IF p_test = abap_true.
+      WRITE: / 'DTEL', ls_def-name, 'would be created (copy of', gc_template, ')'.
+      CONTINUE.
+    ENDIF.
+
+    ls_dd04v            = ls_tpl.
+    ls_dd04v-rollname   = ls_def-name.
+    ls_dd04v-ddlanguage = sy-langu.
+    ls_dd04v-ddtext     = ls_def-text.
+    ls_dd04v-scrtext_s  = ls_def-s.
+    ls_dd04v-scrtext_m  = ls_def-m.
+    ls_dd04v-scrtext_l  = ls_def-l.
+    ls_dd04v-reptext    = ls_def-h.
+    CLEAR: ls_dd04v-as4user, ls_dd04v-as4date, ls_dd04v-as4time.
+
+    PERFORM corr_insert USING 'DTEL' ls_def-name p_devc CHANGING lv_rc.
+    IF lv_rc <> 0.
+      CONTINUE.
+    ENDIF.
+
+    CALL FUNCTION 'DDIF_DTEL_PUT'
+      EXPORTING
+        name              = ls_def-name
+        dd04v_wa          = ls_dd04v
+      EXCEPTIONS
+        dtel_not_found    = 1
+        name_inconsistent = 2
+        dtel_inconsistent = 3
+        put_failure       = 4
+        put_refused       = 5
+        OTHERS            = 6.
+    IF sy-subrc <> 0.
+      WRITE: / 'DTEL', ls_def-name, 'PUT failed, subrc', sy-subrc.
+      gv_error = abap_true.
+      CONTINUE.
+    ENDIF.
+
+    CALL FUNCTION 'DDIF_DTEL_ACTIVATE'
+      EXPORTING
+        name        = ls_def-name
+      IMPORTING
+        rc          = lv_rc
+      EXCEPTIONS
+        not_found   = 1
+        put_failure = 2
+        OTHERS      = 3.
+    IF sy-subrc <> 0 OR lv_rc > 4.
+      WRITE: / 'DTEL', ls_def-name, 'activation failed, rc', lv_rc.
+      gv_error = abap_true.
+    ELSE.
+      WRITE: / 'DTEL', ls_def-name, 'created and activated'.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM extend_table - appends the missing fields and activates
+*&---------------------------------------------------------------------*
+FORM extend_table USING pv_table TYPE csequence.
+
+  DATA: lv_tabname TYPE tabname,
+        ls_dd02v TYPE dd02v,
+        ls_dd09l TYPE dd09l,
+        lt_dd03p TYPE STANDARD TABLE OF dd03p,
+        lt_dd05m TYPE STANDARD TABLE OF dd05m,
+        lt_dd08v TYPE STANDARD TABLE OF dd08v,
+        lt_dd35v TYPE STANDARD TABLE OF dd35v,
+        lt_dd36m TYPE STANDARD TABLE OF dd36m,
+        ls_new   TYPE dd03p,
+        lv_pos   TYPE i,
+        lv_added TYPE i,
+        lv_info  TYPE string,
+        lv_rc    TYPE sy-subrc.
+
+  lv_tabname = pv_table.
+
+  CALL FUNCTION 'DDIF_TABL_GET'
+    EXPORTING
+      name          = lv_tabname
+      state         = 'A'
+      langu         = sy-langu
+    IMPORTING
+      dd02v_wa      = ls_dd02v
+      dd09l_wa      = ls_dd09l
+    TABLES
+      dd03p_tab     = lt_dd03p
+      dd05m_tab     = lt_dd05m
+      dd08v_tab     = lt_dd08v
+      dd35v_tab     = lt_dd35v
+      dd36m_tab     = lt_dd36m
+    EXCEPTIONS
+      illegal_input = 1
+      OTHERS        = 2.
+  IF sy-subrc <> 0 OR ls_dd02v-tabname IS INITIAL.
+    WRITE: / 'TABL', lv_tabname, 'not found.'.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_dd03p INTO DATA(ls_old).
+    IF ls_old-position > lv_pos.
+      lv_pos = ls_old-position.
+    ENDIF.
+  ENDLOOP.
+
+  LOOP AT gt_field INTO DATA(ls_def) WHERE tabname = lv_tabname.
+
+    IF line_exists( lt_dd03p[ fieldname = ls_def-fieldname ] ).
+      WRITE: / 'TABL', lv_tabname, ls_def-fieldname, 'already exists - skipped'.
+      CONTINUE.
+    ENDIF.
+
+    IF ls_def-reffield IS NOT INITIAL
+       AND NOT line_exists( lt_dd03p[ fieldname = ls_def-reffield ] ).
+      WRITE: / 'TABL', lv_tabname, ls_def-fieldname,
+               'reference field', ls_def-reffield, 'not found in the table'.
+      gv_error = abap_true.
+      CONTINUE.
+    ENDIF.
+
+    CLEAR ls_new.
+    lv_pos = lv_pos + 1.
+    ls_new-tabname    = lv_tabname.
+    ls_new-fieldname  = ls_def-fieldname.
+    ls_new-ddlanguage = sy-langu.
+    ls_new-position   = lv_pos.
+    ls_new-rollname   = ls_def-rollname.
+    ls_new-comptype   = 'E'.
+
+    " Technical type from the data element (active, or created above)
+    SELECT SINGLE datatype, leng, decimals FROM dd04l
+      WHERE rollname = @ls_def-rollname AND as4local = 'A'
+      INTO (@ls_new-datatype, @ls_new-leng, @ls_new-decimals).
+    IF sy-subrc <> 0 AND p_test = abap_false.
+      WRITE: / 'TABL', lv_tabname, ls_def-fieldname,
+               'data element', ls_def-rollname, 'not active'.
+      gv_error = abap_true.
+      CONTINUE.
+    ENDIF.
+
+    IF ls_def-reffield IS NOT INITIAL.
+      ls_new-reftable = lv_tabname.
+      ls_new-reffield = ls_def-reffield.
+    ENDIF.
+
+    APPEND ls_new TO lt_dd03p.
+    lv_added = lv_added + 1.
+
+    CLEAR lv_info.
+    IF ls_def-reffield IS NOT INITIAL.
+      lv_info = |ref { lv_tabname }-{ ls_def-reffield } |.
+    ENDIF.
+    IF p_test = abap_true.
+      lv_info = lv_info && `would be added`.
+    ELSE.
+      lv_info = lv_info && `added`.
+    ENDIF.
+    WRITE: / 'TABL', lv_tabname, ls_def-fieldname, ls_def-rollname, lv_info.
+
+  ENDLOOP.
+
+  CHECK lv_added > 0 AND p_test = abap_false.
+
+  PERFORM corr_insert USING 'TABL' lv_tabname '' CHANGING lv_rc.
+  CHECK lv_rc = 0.
+
+  CALL FUNCTION 'DDIF_TABL_PUT'
+    EXPORTING
+      name              = lv_tabname
+      dd02v_wa          = ls_dd02v
+      dd09l_wa          = ls_dd09l
+    TABLES
+      dd03p_tab         = lt_dd03p
+      dd05m_tab         = lt_dd05m
+      dd08v_tab         = lt_dd08v
+      dd35v_tab         = lt_dd35v
+      dd36m_tab         = lt_dd36m
+    EXCEPTIONS
+      tabl_not_found    = 1
+      name_inconsistent = 2
+      tabl_inconsistent = 3
+      put_failure       = 4
+      put_refused       = 5
+      OTHERS            = 6.
+  IF sy-subrc <> 0.
+    WRITE: / 'TABL', lv_tabname, 'PUT failed, subrc', sy-subrc.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'DDIF_TABL_ACTIVATE'
+    EXPORTING
+      name        = lv_tabname
+      auth_chk    = abap_true
+    IMPORTING
+      rc          = lv_rc
+    EXCEPTIONS
+      not_found   = 1
+      put_failure = 2
+      OTHERS      = 3.
+  IF sy-subrc <> 0 OR lv_rc > 4.
+    WRITE: / 'TABL', lv_tabname, 'saved but activation returned rc', lv_rc,
+             '- finish in SE11/SE14 (activate and adjust database, keep data)'.
+    gv_error = abap_true.
+  ELSE.
+    WRITE: / 'TABL', lv_tabname, lv_added, 'field(s) added and activated'.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM corr_insert - records the object in P_TRKORR (and, for a new
+*& object, creates its TADIR entry in P_DEVC)
+*&---------------------------------------------------------------------*
+FORM corr_insert USING    pv_type     TYPE csequence
+                          pv_name     TYPE csequence
+                          pv_devclass TYPE csequence
+                 CHANGING pv_rc       TYPE sy-subrc.
+
+  DATA: lv_object   TYPE string,
+        lv_objtype  TYPE tadir-object,
+        lv_objname  TYPE tadir-obj_name,
+        lv_devclass TYPE tadir-devclass,
+        lv_lang     TYPE tadir-masterlang.
+
+  CLEAR pv_rc.
+
+  lv_objtype  = pv_type.
+  lv_objname  = pv_name.
+  lv_devclass = pv_devclass.
+  lv_lang     = sy-langu.
+
+  IF lv_devclass IS INITIAL.
+    SELECT SINGLE devclass FROM tadir
+      WHERE pgmid = 'R3TR' AND object = @lv_objtype AND obj_name = @lv_objname
+      INTO @lv_devclass.
+  ENDIF.
+
+  " DICT objects are passed as object type + name
+  lv_object = |{ lv_objtype }{ lv_objname }|.
+
+  CALL FUNCTION 'RS_CORR_INSERT'
+    EXPORTING
+      object              = lv_object
+      object_class        = 'DICT'
+      mode                = 'I'
+      global_lock         = abap_true
+      devclass            = lv_devclass
+      korrnum             = p_trkorr
+      master_language     = lv_lang
+      suppress_dialog     = abap_true
+    EXCEPTIONS
+      cancelled           = 1
+      permission_failure  = 2
+      unknown_objectclass = 3
+      OTHERS              = 4.
+  IF sy-subrc <> 0.
+    pv_rc = sy-subrc.
+    WRITE: / pv_type, pv_name, 'could not be recorded in the request, subrc', pv_rc.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  " New object: make sure the TADIR entry exists in the package
+  SELECT SINGLE obj_name FROM tadir
+    WHERE pgmid = 'R3TR' AND object = @lv_objtype AND obj_name = @lv_objname
+    INTO @DATA(lv_tadir).
+  CHECK sy-subrc <> 0.
+
+  CALL FUNCTION 'TR_TADIR_INTERFACE'
+    EXPORTING
+      wi_test_modus       = space
+      wi_tadir_pgmid      = 'R3TR'
+      wi_tadir_object     = lv_objtype
+      wi_tadir_obj_name   = lv_objname
+      wi_tadir_devclass   = lv_devclass
+      wi_tadir_masterlang = lv_lang
+    EXCEPTIONS
+      OTHERS              = 1.
+  IF sy-subrc <> 0.
+    pv_rc = 9.
+    WRITE: / pv_type, pv_name, 'TADIR entry could not be created'.
+    gv_error = abap_true.
+  ENDIF.
+
+ENDFORM.
