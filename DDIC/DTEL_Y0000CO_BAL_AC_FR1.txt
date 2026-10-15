@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_AC_FR1 - AC_FR1
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Acum FR1
+Medium label     : Acum FR1
+Long label       : Acum FR1
+Heading          : Acum FR1
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-10

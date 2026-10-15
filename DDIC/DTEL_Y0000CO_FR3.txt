@@ -1,0 +1,11 @@
+DTEL Y0000CO_FR3 - Cust Val Trxn
+Domain           : AFLE13D2O16N_TO_23D2O30N
+Data type        : CURR
+Length / Decimals: 23 / 2
+Short label      : Cust Val T
+Medium label     : Cust Val Trxn
+Long label       : Cust Val Trxn
+Heading          : Cust Val Trxn
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-11

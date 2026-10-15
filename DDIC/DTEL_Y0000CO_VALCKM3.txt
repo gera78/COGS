@@ -1,0 +1,11 @@
+DTEL Y0000CO_VALCKM3 - COGS - Validate CKM3 in ParallelCKM3 Paral
+Domain           : CHAR1
+Data type        : CHAR
+Length / Decimals: 1 / 0
+Short label      : CKM3 Paral
+Medium label     : Valid CKM3 Paralel
+Long label       : Validate CKM3 in Parallel
+Heading          : Validate CKM3 in Parallel
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

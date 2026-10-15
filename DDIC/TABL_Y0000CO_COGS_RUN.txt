@@ -1,0 +1,29 @@
+TABL Y0000CO_COGS_RUN - COGS - Execution Control
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 1
+Buffering        : N
+Last changed     : AMORIMM 2026-08-19
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X RUN_ID                         Y0000CO_RUN_ID                 INT4 10     0                                                                            COGS Run ID
+3      ERDAT                          ERDAT                          DATS 8      0                                                                            Record Creation Date
+4      ERZET                          UZEIT                          TIMS 6      0                                                                            Time
+5      AEDAT                          AEDAT                          DATS 8      0                                                                            Last Changed On
+6      AEZET                          UZEIT                          TIMS 6      0                                                                            Time
+7      ERNAM                          USNAM                          CHAR 12     0                                                                            User Name
+8      STATUS                         CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+9      SY_BATCH                       CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+10     JOBNAME                        BTCJOB                         CHAR 32     0                                                                            Background Job Name
+11     JOBCOUNT                       BTCJOBCNT                      CHAR 8      0                                                                            Job ID
+12     S_BUKRS_LOW                    BUKRS                          CHAR 4      0                                                                            Company Code
+13     S_BUKRS_HIGH                   BUKRS                          CHAR 4      0                                                                            Company Code
+14     S_WERKS_LOW                    WERKS_D                        CHAR 4      0                                                                            Plant
+15     S_WERKS_HIGH                   WERKS_D                        CHAR 4      0                                                                            Plant
+16     PERIOD_LOW                     JAHRPER                        NUMC 7      0                                                                            Period/Year
+17     PERIOD_HIGH                    JAHRPER                        NUMC 7      0                                                                            Period/Year
+18     LAST_TIMESTAMP_PROC            TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+19     QTTY_RECORDS                   INT4                           INT4 10     0                                                                            4 Byte Signed Integer
+20     LOG_TXT                        CHAR255                        CHAR 255    0                                                                            Char255

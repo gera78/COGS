@@ -1,0 +1,23 @@
+TABL Y0000CO_COGS_ICK - COGS - Check Validation
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 2
+Buffering        : N
+Last changed     : AMORIMM 2026-08-19
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X ICK_TS                         TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+3    X BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+4    X WERKS                          WERKS_D                        CHAR 4      0                                                                            Plant
+5    X MATNR                          MATNR                          CHAR 40     0                                                                            Material Number
+6    X FISCYEARPER                    JAHRPER                        NUMC 7      0                                                                            Period/Year
+7    X BELNR                          BELNR_D                        CHAR 10     0                                                                            Document Number of an Accounting Document
+8    X GJAHR                          GJAHR                          NUMC 4      0                                                                            Fiscal Year
+9    X BUZEI                          BUZEI                          NUMC 3      0                                                                            Number of Line Item Within Accounting Document
+10   X RULE_TYPE                      Y0000CO_COGS_RULE_TYPE         CHAR 2      0                                                                            COGS - Rule Type
+11     EXPECTED_VAL                   WRBTR                          CURR 23     2                                  Y0000CO_COGS-RTCUR                        Amount in document currency
+12     STORED_VAL                     WRBTR                          CURR 23     2                                  Y0000CO_COGS-RTCUR                        Amount in document currency
+13     DIFF_VAL                       WRBTR                          CURR 23     2                                  Y0000CO_COGS-RTCUR                        Amount in document currency
+14     CREATED_BY                     UNAME                          CHAR 12     0                                                                            User Name

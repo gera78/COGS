@@ -1,0 +1,11 @@
+DTEL Y0000CO_UNIT_GR_IC - GR_IC
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : GR_IC p Un
+Medium label     : GR_IC per Unit
+Long label       : GR_IC per Unit
+Heading          : GR_IC per Unit
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

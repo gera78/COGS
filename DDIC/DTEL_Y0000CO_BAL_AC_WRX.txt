@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_AC_WRX - AC_WRX
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Acum WRX
+Medium label     : Acum WRX
+Long label       : Acum WRX
+Heading          : Acum WRX
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-10

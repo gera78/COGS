@@ -1,0 +1,14 @@
+TABL Y0000CO_COGS_FAM - COGS - VAS relation
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL0 / 3
+Buffering        : N
+Last changed     : AMORIMM 2026-08-21
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+3    X WERKS                          WERKS_D                        CHAR 4      0                                                                            Plant
+4    X MATNR_ROOT                     Y0000CO_COGS_MATNR_VAS_ROOT    CHAR 40     0                                                                            VAS Root
+5    X MATNR_ITEM                     Y0000CO_COGS_MATNR_VAS_ITEM    CHAR 40     0                                                                            VAS Item

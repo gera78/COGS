@@ -1,0 +1,11 @@
+DTEL Y0000CO_PRD - PRD
+Domain           : AFLE13D2O16N_TO_23D2O30N
+Data type        : CURR
+Length / Decimals: 23 / 2
+Short label      : PRD
+Medium label     : PRD
+Long label       : PRD
+Heading          : PRD
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

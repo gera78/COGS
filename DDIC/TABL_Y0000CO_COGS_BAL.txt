@@ -1,0 +1,51 @@
+TABL Y0000CO_COGS_BAL - COGS - Balance
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 6
+Buffering        : N
+Last changed     : AMORIMM 2026-08-27
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+3    X WERKS                          WERKS_D                        CHAR 4      0                                                                            Plant
+4    X MATNR                          MATNR                          CHAR 40     0                                                                            Material Number
+5    X FISCYEARPER                    JAHRPER                        NUMC 7      0                                                                            Period/Year
+6      RHCUR                          FINS_CURRH                     CUKY 5      0                                                                            Company Code Currency
+7      AC_WRX                         Y0000CO_BAL_AC_WRX             D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    AC_WRX
+8      AC_WRX_IC                      Y0000CO_BAL_AC_WRX_IC          D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    AC_WRX_IC
+9      AC_FR1                         Y0000CO_BAL_AC_FR1             D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    AC_FR1
+10     AC_FR3                         Y0000CO_BAL_AC_FR3             D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    AC_FR3
+11     AC_BSX                         Y0000CO_BAL_AC_BSX             D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    AC_BSX
+12     AC_SER                         Y0000CO_BAL_AC_SER             D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    AC_SER
+13     AC_TOT                         Y0000CO_BAL_AC_TOT             D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    AC_TOT
+14     TOT_QTTY                       Y0000CO_BAL_TOT_QTTY           D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    TOT_QTTY
+15     PER_GR                         Y0000CO_BAL_PER_GR             D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PER_GR
+16     PER_GR_IC                      Y0000CO_BAL_PER_GR_IC          D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PER_GR_IC
+17     PER_FR1                        Y0000CO_BAL_PER_FR1            D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PER_FR1
+18     PER_FR3                        Y0000CO_BAL_PER_FR3            D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PER_FR3
+19     PER_BSX                        Y0000CO_BAL_PER_BSX            D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PER_BSX
+20     PER_SER                        Y0000CO_BAL_PER_SER            D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PER_SER
+21     QT_PER                         Y0000CO_BAL_QT_PER             QUAN 23     3                                  ACDOCA-RUNIT                              QT_PER
+22     QT_INI_PER                     Y0000CO_BAL_QT_INI_PER         QUAN 23     3                                  ACDOCA-RUNIT                              QT_INI_PER
+23     QT_HPEINH                      Y0000CO_BAL_QT_HPEINH          DEC  5      0                                                                            Price Unit in Local Currency
+24     PERCENT_GR                     Y0000CO_BAL_PERCENT_GR         D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PERCENT_GR
+25     PERCENT_FR1                    Y0000CO_BAL_PERCENT_FR1        D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PERCENT_FR1
+26     PERCENT_FR3                    Y0000CO_BAL_PERCENT_FR3        D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PERCENT_FR3
+27     PERCENT_BSX                    Y0000CO_BAL_PERCENT_BSX        D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PERCENT_BSX
+28     PERCENT_SER                    Y0000CO_BAL_PERCENT_SER        D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    PERCENT_SER
+29     VL_PER_GR                      Y0000CO_BAL_VL_PER_GR          D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PER_GR
+30     VL_PER_FR1                     Y0000CO_BAL_VL_PER_FR1         D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PER_FR1
+31     VL_PER_FR3                     Y0000CO_BAL_VL_PER_FR3         D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PER_FR3
+32     VL_PER_BSX                     Y0000CO_BAL_VL_PER_BSX         D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PER_BSX
+33     VL_PER_SER                     Y0000CO_BAL_VL_PER_SER         D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PER_SER
+34     VL_PER_SUM                     Y0000CO_BAL_VL_PER_SUM         D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PER_SUM
+35     VL_PRICE                       Y0000CO_BAL_VL_PRICE           D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PRICE
+36     VL_PRICE_PER                   Y0000CO_BAL_VL_PRICE_PER       D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PRICE_PER
+37     VL_PU_GR                       Y0000CO_BAL_VL_PU_GR           D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PU_GR
+38     VL_PU_FR1                      Y0000CO_BAL_VL_PU_FR1          D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PU_FR1
+39     VL_PU_FR3                      Y0000CO_BAL_VL_PU_FR3          D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PU_FR3
+40     VL_PU_BSX                      Y0000CO_BAL_VL_PU_BSX          D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PU_BSX
+41     VL_PU_SER                      Y0000CO_BAL_VL_PU_SER          D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PU_SER
+42     VL_PU_TOT                      Y0000CO_BAL_VL_PU_TOT          D34N 34     0                                  Y0000CO_COGS_BAL-RHCUR                    VL_PU_TOT

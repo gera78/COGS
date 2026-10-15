@@ -1,0 +1,11 @@
+DTEL Y0000CO_UNIT_BSX - GR/IR Imp FX per unit
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : GR Imp Uni
+Medium label     : GR/IR Imp FX per uni
+Long label       : GR/IR Imp FX per unit
+Heading          : GR/IR Imp FX per unit
+Search help      :
+Parameter ID     :
+Last changed     : PETRINIL 2026-02-20

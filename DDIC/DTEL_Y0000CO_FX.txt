@@ -1,0 +1,11 @@
+DTEL Y0000CO_FX - FX
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : FX
+Medium label     : FX
+Long label       : FX
+Heading          : FX
+Search help      :
+Parameter ID     :
+Last changed     : PETRINIL 2026-02-19

@@ -1,0 +1,11 @@
+DTEL Y0000CO_VALCHECK - COGS - Validate VALCHECK in Parallel
+Domain           : CHAR1
+Data type        : CHAR
+Length / Decimals: 1 / 0
+Short label      : Check Prll
+Medium label     : Valid Check Paralel
+Long label       : Validate Check in Parallel
+Heading          : Validate Check in Parallel
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

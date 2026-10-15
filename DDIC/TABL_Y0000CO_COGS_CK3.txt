@@ -1,0 +1,29 @@
+TABL Y0000CO_COGS_CK3 - COGS - CKM3N
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 4
+Buffering        : N
+Last changed     : AMORIMM 2026-08-19
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X CK3_TS                         TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+3    X BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+4    X WERKS                          WERKS_D                        CHAR 4      0                                                                            Plant
+5    X MATNR                          MATNR                          CHAR 40     0                                                                            Material Number
+6    X FISCYEARPER                    JAHRPER                        NUMC 7      0                                                                            Period/Year
+7      STATUS_TXT                     CHAR10                         CHAR 10     0                                                                            Character Field with Length 10
+8      VALID_LVL                      CHAR12                         CHAR 12     0                                                                            Character Field of Length 12
+9      QTTY_NEW                       Y0000CO_COGS_CK3_QTTY_NEW      QUAN 13     3                                  ACDOCA-RUNIT                              QTTY_NEW
+10     QTTY_CKM                       Y0000CO_COGS_CK3_QTTY_CKM      QUAN 13     3                                  ACDOCA-RUNIT                              QTTY_CKM
+11     DIFF_QTTY                      Y0000CO_COGS_CK3_DIFF_QTTY     QUAN 13     3                                  ACDOCA-RUNIT                              DIFF_QTTY
+12     VAL_NEW                        Y0000CO_COGS_CK3_VAL_NEW       CURR 23     2                                  Y0000CO_COGS-RTCUR                        COGS - Val New
+13     VAL_CKM                        Y0000CO_COGS_CK3_VAL_CKM       CURR 23     2                                  Y0000CO_COGS-RTCUR                        COGS - Val CKM
+14     DIFF_VAL                       Y0000CO_COGS_CK3_DIFF_VAL      CURR 23     2                                  Y0000CO_COGS-RTCUR                        COGS - Diff Val
+15     PRICE_NEW                      Y0000CO_COGS_CK3_PRICE_NEW     CURR 15     4                                  Y0000CO_COGS-RTCUR                        COGS - Price New
+16     PRICE_CKM                      Y0000CO_COGS_CK3_PRICE_CKM     CURR 15     4                                  Y0000CO_COGS-RTCUR                        COGS - Price CKM
+17     DIFF_PRICE                     Y0000CO_COGS_CK3_DIFF_PRICE    CURR 15     4                                  Y0000CO_COGS-RTCUR                        COGS - Diff Price
+18     CURTP                          CURTP                          CHAR 2      0                                                                            Currency type and valuation view
+19     LAST_DOC_VAL                   WRBTR                          CURR 23     2                                  Y0000CO_COGS-RTCUR                        Amount in document currency
+20     CREATED_BY                     SYUNAME                        CHAR 12     0                                                                            User Name

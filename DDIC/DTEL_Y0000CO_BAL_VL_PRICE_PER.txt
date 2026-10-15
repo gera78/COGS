@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_VL_PRICE_PER - VL_PRICE_PER
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Vl Prc Per
+Medium label     : Vl Price Per
+Long label       : Vl Price Per
+Heading          : Vl Price Per
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-10

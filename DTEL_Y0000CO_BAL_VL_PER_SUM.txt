@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_VL_PER_SUM - VL_PER_SUM
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Vl Per SUM
+Medium label     : Vl Per SUM
+Long label       : Vl Per SUM
+Heading          : Vl Per SUM
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

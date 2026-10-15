@@ -1,0 +1,11 @@
+DTEL Y0000CO_AC_WRX_IC - AC WRX IC
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : AC WRX IC
+Medium label     : AC WRX IC
+Long label       : AC WRX IC
+Heading          : AC WRX IC
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-18

@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_AC_BSX - AC_BSX
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Acum BSX
+Medium label     : Acum BSX
+Long label       : Acum BSX
+Heading          : Acum BSX
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-10

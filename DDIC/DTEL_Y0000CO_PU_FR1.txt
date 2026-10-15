@@ -1,0 +1,11 @@
+DTEL Y0000CO_PU_FR1 - Freight per PU
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : Frei p PU
+Medium label     : Freight per PU
+Long label       : Freight per PU
+Heading          : Freight per PU
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

@@ -1,0 +1,11 @@
+DTEL Y0000CO_COGS_CK3_QTTY_NEW - QTTY_NEW
+Domain           : MENG13V
+Data type        : QUAN
+Length / Decimals: 13 / 3
+Short label      : Qtty New
+Medium label     : Qtty New
+Long label       : Qtty New
+Heading          : Qtty New
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

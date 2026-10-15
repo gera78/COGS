@@ -1,0 +1,11 @@
+DTEL Y0000CO_UNIT_GR - GR per Unit
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : GR per Uni
+Medium label     : GR per Unit
+Long label       : GR per Unit
+Heading          : GR per Unit
+Search help      :
+Parameter ID     :
+Last changed     : PETRINIL 2026-02-20

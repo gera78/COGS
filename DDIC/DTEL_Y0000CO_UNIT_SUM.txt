@@ -1,0 +1,11 @@
+DTEL Y0000CO_UNIT_SUM - Landed Cost per unit
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : Ld Cost Pu
+Medium label     : Landed Cost per unit
+Long label       : Landed Cost per unit
+Heading          : Landed Cost per unit
+Search help      :
+Parameter ID     :
+Last changed     : PETRINIL 2026-02-20

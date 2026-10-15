@@ -1,0 +1,11 @@
+DTEL Y0000CO_FR1 - Freight Val Trxn
+Domain           : AFLE13D2O16N_TO_23D2O30N
+Data type        : CURR
+Length / Decimals: 23 / 2
+Short label      : Freight Va
+Medium label     : Freight Val Trxn
+Long label       : Freight Val Trxn
+Heading          : Freight Val Trxn
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-11

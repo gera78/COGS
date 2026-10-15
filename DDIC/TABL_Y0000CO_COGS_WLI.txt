@@ -1,0 +1,17 @@
+TABL Y0000CO_COGS_WLI - COGS - Operational execution task list
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 8
+Buffering        : N
+Last changed     : AMORIMM 2026-08-27
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X RUN_ID                         Y0000CO_RUN_ID                 INT4 10     0                                                                            COGS Run ID
+3    X BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+4    X WERKS                          WERKS_D                        CHAR 4      0                                                                            Plant
+5    X MATNR                          MATNR                          CHAR 40     0                                                                            Material Number
+6    X FISCYEARPER                    JAHRPER                        NUMC 7      0                                                                            Period/Year
+7      STATUS                         CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+8      ERROR_MSG                      CHAR220                        CHAR 220    0                                                                            Text: Length 220

@@ -1,0 +1,11 @@
+DTEL Y0000CO_MSL - Change in Qty
+Domain           : MENGV12
+Data type        : QUAN
+Length / Decimals: 23 / 3
+Short label      : Qtty
+Medium label     : Qtty
+Long label       : Qtty
+Heading          : Qtty
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-10

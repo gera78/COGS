@@ -1,0 +1,17 @@
+TABL Y0000CO_COGS_PER - COGS - Period
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 0
+Buffering        : N
+Last changed     : AMORIMM 2026-08-27
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+3    X FISCYEARPER                    JAHRPER                        NUMC 7      0                                                                            Period/Year
+4      STATUS                         Y0000CO_COGS_STATUS_PER        CHAR 1      0                                                                            Period Status
+5      VALIDATED                      Y0000CO_COGS_VALIDATED         CHAR 1      0                                                                            Is Validated ?
+6      CLOSED_BY                      USNAM                          CHAR 12     0                                                                            User Name
+7      CLOSED_AT                      TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+8      RUN_ID                         Y0000CO_RUN_ID                 INT4 10     0                                                                            COGS Run ID

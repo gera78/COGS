@@ -1,0 +1,14 @@
+TABL Y0000CO_COGS_CLS - COGS - Type Rec
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 3
+Buffering        : N
+Last changed     : AMORIMM 2026-08-27
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+3    X WERKS                          WERKS_D                        CHAR 4      0                                                                            Plant
+4    X MATNR                          MATNR                          CHAR 40     0                                                                            Material Number
+5      TYPE_REC                       Y0000CO_COGS_TYPE_REC          CHAR 1      0                                                                            Type Rec

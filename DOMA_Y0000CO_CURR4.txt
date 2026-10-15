@@ -1,0 +1,9 @@
+DOMA Y0000CO_CURR4 - For Curr and 15 + 4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Output length    : 19
+Lowercase        :
+Sign             : X
+Conversion exit  :
+Value table      :
+Last changed     : PETRINIL 2026-02-19

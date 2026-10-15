@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_AC_SER - AC_SER
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Acum SER
+Medium label     : Acum SER
+Long label       : Acum SER
+Heading          : Acum SER
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-10

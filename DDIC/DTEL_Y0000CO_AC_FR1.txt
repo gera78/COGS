@@ -1,0 +1,11 @@
+DTEL Y0000CO_AC_FR1 - Acum Freight
+Domain           : AFLE13D2O16N_TO_23D2O30N
+Data type        : CURR
+Length / Decimals: 23 / 2
+Short label      : AcuFreight
+Medium label     : Acum Freight
+Long label       : Acum Freight
+Heading          : Acum Freight
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-10

@@ -1,0 +1,11 @@
+DTEL Y0000CO_WSL - Trans. Crcy
+Domain           : WERTV12
+Data type        : CURR
+Length / Decimals: 23 / 2
+Short label      : Trans. Crc
+Medium label     : Trans. Crcy
+Long label       : Trans. Crcy
+Heading          : Trans. Crcy
+Search help      :
+Parameter ID     :
+Last changed     : PETRINIL 2026-02-18

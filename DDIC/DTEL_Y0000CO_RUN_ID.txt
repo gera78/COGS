@@ -1,0 +1,11 @@
+DTEL Y0000CO_RUN_ID - COGS Run ID
+Domain           : INT4
+Data type        : INT4
+Length / Decimals: 10 / 0
+Short label      : Run ID
+Medium label     : Run ID
+Long label       : Run ID
+Heading          : Run ID
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-28
