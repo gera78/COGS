@@ -2,10 +2,10 @@ DTEL Y0000CO_BAL_PER_GR_IC - PER_GR_IC
 Domain           :
 Data type        : D34N
 Length / Decimals: 34 / 0
-Short label      : Per GR IC
-Medium label     : Per GR IC
-Long label       : Per GR IC
-Heading          : Per GR IC
+Short label      : PER_GR_IC
+Medium label     : PER_GR_IC
+Long label       : PER_GR_IC
+Heading          : PER_GR_IC
 Search help      :
 Parameter ID     :
-Last changed     : AMORIMM 2026-08-10
+Last changed     : AMORIMM 2026-08-19
