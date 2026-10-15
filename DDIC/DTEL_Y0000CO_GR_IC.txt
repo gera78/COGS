@@ -1,0 +1,11 @@
+DTEL Y0000CO_GR_IC - GR_IC
+Domain           : AFLE13D2O16N_TO_23D2O30N
+Data type        : CURR
+Length / Decimals: 23 / 2
+Short label      : GR_IC
+Medium label     : GR_IC
+Long label       : GR_IC
+Heading          : GR_IC
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

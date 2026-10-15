@@ -1,0 +1,11 @@
+TABL Y0000CO_COGS_BKL - COGS - Valuation Class
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL0 / 0
+Buffering        : N
+Last changed     : AMORIMM 2026-08-20
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X BKLAS                          BKLAS                          CHAR 4      0                                                                            Valuation Class

@@ -1,0 +1,11 @@
+DTEL Y0000CO_COGS_MATNR_VAS_ITEM - VAS Item
+Domain           : MATNR
+Data type        : CHAR
+Length / Decimals: 40 / 0
+Short label      : VAS Item
+Medium label     : VAS Item
+Long label       : VAS Item
+Heading          : VAS Item
+Search help      : S_MAT1
+Parameter ID     : MAT
+Last changed     : AMORIMM 2026-08-21

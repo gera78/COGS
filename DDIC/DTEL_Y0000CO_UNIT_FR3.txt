@@ -1,0 +1,11 @@
+DTEL Y0000CO_UNIT_FR3 - Cust per Unit
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : Cust per U
+Medium label     : Cust per Unit
+Long label       : Cust per Unit
+Heading          : Cust per Unit
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

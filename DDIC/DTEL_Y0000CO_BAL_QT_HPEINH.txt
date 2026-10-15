@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_QT_HPEINH - Price Unit in Local Currency
+Domain           : PACK3
+Data type        : DEC
+Length / Decimals: 5 / 0
+Short label      : Pri Un LC
+Medium label     : Price Unit LC
+Long label       : Price Unit LocalCrcy
+Heading          : Price Unit LocalCrcy
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

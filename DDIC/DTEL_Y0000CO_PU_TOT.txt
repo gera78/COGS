@@ -1,0 +1,11 @@
+DTEL Y0000CO_PU_TOT - MAP Per UOM
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : MAP Per UO
+Medium label     : MAP Per UOM
+Long label       : MAP Per UOM
+Heading          : MAP Per UOM
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

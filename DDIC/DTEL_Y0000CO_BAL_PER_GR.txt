@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_PER_GR - PER_GR
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : PER_GR
+Medium label     : PER_GR
+Long label       : PER_GR
+Heading          : PER_GR
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

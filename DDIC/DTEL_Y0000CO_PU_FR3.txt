@@ -1,0 +1,11 @@
+DTEL Y0000CO_PU_FR3 - Cust per PU
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : Cust pe PU
+Medium label     : Cust per PU
+Long label       : Cust per PU
+Heading          : Cust per PU
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

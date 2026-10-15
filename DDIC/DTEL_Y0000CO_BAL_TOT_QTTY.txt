@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_TOT_QTTY - TOT_QTTY
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : TOT_QTTY
+Medium label     : TOT_QTTY
+Long label       : TOT_QTTY
+Heading          : TOT_QTTY
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

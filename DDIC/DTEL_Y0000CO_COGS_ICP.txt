@@ -1,0 +1,11 @@
+DTEL Y0000CO_COGS_ICP - ICP intercompany price
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : ICP
+Medium label     : ICP
+Long label       : ICP
+Heading          : ICP
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

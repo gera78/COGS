@@ -1,0 +1,11 @@
+DTEL Y0000CO_COGS_CK3_DIFF_VAL - COGS - Diff Val
+Domain           : WERTV12
+Data type        : CURR
+Length / Decimals: 23 / 2
+Short label      : Diff Val
+Medium label     : Diff Val
+Long label       : Diff Val
+Heading          : Diff Val
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

@@ -1,0 +1,11 @@
+DTEL Y0000CO_TYPE - Type
+Domain           : CHAR1
+Data type        : CHAR
+Length / Decimals: 1 / 0
+Short label      : Type
+Medium label     : Type
+Long label       : Type
+Heading          : Type
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

@@ -1,0 +1,11 @@
+DTEL Y0000CO_COGS_CK3_DIFF_PRICE - COGS - Diff Price
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : Diff Price
+Medium label     : Diff Price
+Long label       : Diff Price
+Heading          : Diff Price
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

@@ -1,0 +1,91 @@
+TABL Y0000CO_COGS_DEL - COGS - Deletion Backup
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 6
+Buffering        : N
+Last changed     : AMORIMM 2026-08-25
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X DEL_RUN_ID                     Y0000CO_RUN_ID                 INT4 10     0                                                                            COGS Run ID
+3    X TYPE_REC                       Y0000CO_COGS_TYPE_REC          CHAR 1      0                                                                            Type Rec
+4    X TYPE                           CHAR2                          CHAR 2      0                                                                            Component of the Version Number
+5    X BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+6    X WERKS                          WERKS_D                        CHAR 4      0                                                                            Plant
+7    X TIMESTAMP                      TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+8    X BELNR                          BELNR_D                        CHAR 10     0                                                                            Document Number of an Accounting Document
+9    X GJAHR                          GJAHR                          NUMC 4      0                                                                            Fiscal Year
+10   X BUZEI                          BUZEI                          NUMC 3      0                                                                            Number of Line Item Within Accounting Document
+11   X MATNR                          MATNR                          CHAR 40     0                                                                            Material Number
+12     BKLAS                          BKLAS                          CHAR 4      0                                                                            Valuation Class
+13     RUN_ID                         Y0000CO_RUN_ID                 INT4 10     0                                                                            COGS Run ID
+14     POPER                          POPER                          NUMC 3      0                                                                            Posting Period
+15     FISCYEARPER                    JAHRPER                        NUMC 7      0                                                                            Period/Year
+16     BUDAT                          BUDAT                          DATS 8      0                                                                            Posting Date in the Document
+17     BLART                          BLART                          CHAR 2      0                                                                            Document Type
+18     KTOSL                          KTOSL                          CHAR 3      0                                                                            Transaction Key
+19     LIFNR                          LIFNR                          CHAR 10     0                                                                            Account Number of Supplier
+20     KUNNR                          KUNNR                          CHAR 10     0                                                                            Customer Number
+21     HPEINH                         MLHPEINH                       DEC  5      0                                                                            Price Unit in Local Currency
+22     RACCT                          RACCT                          CHAR 10     0                                                                            Account Number
+23     LBKUM                          LBKUM                          QUAN 13     3                                  ACDOCA-RUNIT                              Total Valuated Stock
+24     AWITEM                         FINS_AWITEM                    NUMC 6      0                                                                            Reference Document Line Item
+25     AWITGRP                        FINS_AWITGRP                   NUMC 6      0                                                                            Group of Reference Document Line Items
+26     MLPTYP                         ML_PTYP_ORG                    CHAR 4      0                                                                            Original Process Category
+27     MLCATEG                        ML_KATEGORIE                   CHAR 2      0                                                                            Category in Material Update Structure
+28     INV_MOV_CATEG                  FBV_INV_MOV_CATEG              CHAR 1      0                                                                            Balance Sheet Valuation: Inventory Movement Category
+29     RHCUR                          FINS_CURRH                     CUKY 5      0                                                                            Company Code Currency
+30     RWCUR                          RWCUR                          CUKY 5      0                                                                            Currency key of the original transaction currency
+31     RKCUR                          FINS_CURRK                     CUKY 5      0                                                                            Global Currency
+32     HSL                            Y0000CO_HSL                    CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    Bal Tr Crcy
+33     HSL_PER                        Y0000CO_HSL_PER                CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    Trans. Price Per UOM
+34     WSL                            Y0000CO_WSL                    CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    Bal Tr Crcy
+35     MSL                            Y0000CO_MSL                    QUAN 23     3                                  ACDOCA-RUNIT                              Change in Qty
+36     RMSL                           Y0000CO_RMSL                   QUAN 23     3                                  ACDOCA-RUNIT                              Reference quantity
+37     TOT_QTTY                       Y0000CO_TOT_QTTY               QUAN 23     3                                  ACDOCA-RUNIT                              Total Stock
+38     AC_WRX                         Y0000CO_AC_WRX                 D34N 34     0                                  Y0000CO_COGS_DEL-RHCUR                    Acum GR
+39     AC_WRX_IC                      Y0000CO_AC_WRX_IC              D34N 34     0                                  Y0000CO_COGS_DEL-RHCUR                    AC WRX IC
+40     AC_FR1                         Y0000CO_AC_FR1                 CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    Acum Freight
+41     AC_FR3                         Y0000CO_AC_FR3                 CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    Acum Cust
+42     AC_BSX                         Y0000CO_AC_BSX                 CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    Acum GR/IR
+43     AC_SER                         Y0000CO_AC_SER                 CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    Acum SER
+44     AC_TOT                         Y0000CO_AC_TOT                 CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    Total Stock Val
+45     GR                             Y0000CO_GR                     CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    GR Val Trxn
+46     WRX                            Y0000CO_WRX                    CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    WRX
+47     FR1                            Y0000CO_FR1                    CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    Freight Val Trxn
+48     FR3                            Y0000CO_FR3                    CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    Cust Val Trxn
+49     BSX                            Y0000CO_BSX                    CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    GR/IR Imp Val Trxn
+50     SER                            Y0000CO_SER                    CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    VAS Val Trxn
+51     UNIT_GR                        Y0000CO_UNIT_GR                CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    GR per Unit
+52     UNIT_GR_IC                     Y0000CO_UNIT_GR_IC             CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    GR_IC
+53     UNIT_FR1                       Y0000CO_UNIT_FR1               CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    Freight per Unit
+54     UNIT_FR3                       Y0000CO_UNIT_FR3               CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    Cust per Unit
+55     UNIT_BSX                       Y0000CO_UNIT_BSX               CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    GR/IR Imp FX per unit
+56     UNIT_SER                       Y0000CO_UNIT_SER               CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    VAS per unit
+57     PRICE                          Y0000CO_VL_PRICE               CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    MAP Per Price Unit
+58     PRICE_PU                       Y0000CO_PRICE_PU               CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    Price PU
+59     UNIT_SUM                       Y0000CO_UNIT_SUM               CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    Landed Cost per unit
+60     PU_GR                          Y0000CO_PU_GR                  CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    GR per PU
+61     PU_FR1                         Y0000CO_PU_FR1                 CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    Freight per PU
+62     PU_FR3                         Y0000CO_PU_FR3                 CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    Cust per PU
+63     PU_BSX                         Y0000CO_PU_BSX                 CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    GR/IR Imp FX PU
+64     PU_SER                         Y0000CO_PU_SER                 CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    SVAS PU
+65     PU_TOT                         Y0000CO_PU_TOT                 CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    MAP Per UOM
+66     PU_TOT_AC                      Y0000CO_PU_TOT_AC              CURR 15     4                                  Y0000CO_COGS_DEL-RHCUR                    Landed Cost PU
+67     GR_IC                          Y0000CO_GR_IC                  CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    GR_IC
+68     WRX_IC                         Y0000CO_WRX_IC                 CURR 23     2                                  Y0000CO_COGS_DEL-RHCUR                    WRX IC
+69     ICP                            Y0000CO_COGS_ICP               D34N 34     0                                  Y0000CO_COGS_DEL-RHCUR                    ICP intercompany price
+70     FX                             Y0000CO_FX                     D34N 34     0                                  Y0000CO_COGS_DEL-RHCUR                    FX
+71     VBEL2                          Y0000CO_VBEL2                  CHAR 10     0                                                                            Sales Document
+72     KUNNR_VBAK                     Y0000CO_KUNNR_VBAK             CHAR 10     0                                                                            Sold-to Party
+73     VKORG                          VKORG                          CHAR 4      0                                                                            Sales Organization
+74     VTWEG                          VTWEG                          CHAR 2      0                                                                            Distribution Channel
+75     SPART                          SPART                          CHAR 2      0                                                                            Division
+76     AWREF                          AWREF                          CHAR 10     0                                                                            Reference Doc. Number
+77     AWORG                          AWORG                          CHAR 10     0                                                                            Reference Organizational Units
+78     BWART                          BWART                          CHAR 3      0                                                                            Movement Type (Inventory Management)
+79     BWTEXT                         BWTXT                          CHAR 20     0                                                                            Movement Type Text (Inventory Management)
+80     DELETED_BY                     USNAM                          CHAR 12     0                                                                            User Name
+81     DELETED_AT                     TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+82     ORIGINAL_RUN_ID                Y0000CO_RUN_ID                 INT4 10     0                                                                            COGS Run ID

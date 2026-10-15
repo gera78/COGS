@@ -1,0 +1,11 @@
+DTEL Y0000CO_COGS_MATNR_VAS_ROOT - VAS Root
+Domain           : MATNR
+Data type        : CHAR
+Length / Decimals: 40 / 0
+Short label      : VAS Root
+Medium label     : VAS Root
+Long label       : VAS Root
+Heading          : VAS Root
+Search help      : S_MAT1
+Parameter ID     : MAT
+Last changed     : AMORIMM 2026-08-21

@@ -1,0 +1,11 @@
+DTEL Y0000CO_AC_WRX - Acum GR
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Acum GR
+Medium label     : Acum GR
+Long label       : Acum GR
+Heading          : Acum GR
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

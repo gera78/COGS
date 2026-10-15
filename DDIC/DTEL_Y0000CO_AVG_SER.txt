@@ -1,0 +1,11 @@
+DTEL Y0000CO_AVG_SER - AVG - SER
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Avg SER
+Medium label     : Avg SER
+Long label       : Avg SER
+Heading          : Avg SER
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

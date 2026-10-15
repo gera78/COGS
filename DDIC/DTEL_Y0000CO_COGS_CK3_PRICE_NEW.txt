@@ -1,0 +1,11 @@
+DTEL Y0000CO_COGS_CK3_PRICE_NEW - COGS - Price New
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : Price New
+Medium label     : Price New
+Long label       : Price New
+Heading          : Price New
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

@@ -1,0 +1,11 @@
+DTEL Y0000CO_HSL - Bal Tr Crcy
+Domain           : WERTV12
+Data type        : CURR
+Length / Decimals: 23 / 2
+Short label      : Bal Tr Crc
+Medium label     : Bal Tr Crcy
+Long label       : Bal Tr Crcy
+Heading          : Bal Tr Crcy
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

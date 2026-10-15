@@ -1,0 +1,124 @@
+TABL Y0000CO_COGS_DBG - COGS - Debug
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 4
+Buffering        : N
+Last changed     : AMORIMM 2026-08-27
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X DBG_TS                         TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+3    X SEQ                            INT4                           INT4 10     0                                                                            4 Byte Signed Integer
+4      DESCRIPTION                    CHAR60                         CHAR 60     0                                                                            Char 60
+5      BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+6      WERKS                          WERKS_D                        CHAR 4      0                                                                            Plant
+7      MATNR                          MATNR                          CHAR 40     0                                                                            Material Number
+8      BELNR                          BELNR_D                        CHAR 10     0                                                                            Document Number of an Accounting Document
+9      BUZEI                          BUZEI                          NUMC 3      0                                                                            Number of Line Item Within Accounting Document
+10     CREATED_BY                     UNAME                          CHAR 12     0                                                                            User Name
+11     TYPE_ITEM                      CHAR2                          CHAR 2      0                                                                            Component of the Version Number
+12     BLART                          BLART                          CHAR 2      0                                                                            Document Type
+13     KTOSL                          KTOSL                          CHAR 3      0                                                                            Transaction Key
+14     AWITEM                         FINS_AWITEM                    NUMC 6      0                                                                            Reference Document Line Item
+15     AWITGRP                        FINS_AWITGRP                   NUMC 6      0                                                                            Group of Reference Document Line Items
+16     MLPTYP                         ML_PTYP_ORG                    CHAR 4      0                                                                            Original Process Category
+17     FACTOR_F                       Y0000CO_FX                     D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    FX
+18     FACTOR_T                       Y0000CO_FX                     D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    FX
+19     RATE_FINAL                     Y0000CO_FX                     D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    FX
+20     VALUE                          Y0000CO_FX                     D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    FX
+21     FISCYEARPER                    JAHRPER                        NUMC 7      0                                                                            Period/Year
+22     TYPE_REC                       Y0000CO_COGS_TYPE_REC          CHAR 1      0                                                                            Type Rec
+23     TYPE                           CHAR2                          CHAR 2      0                                                                            Component of the Version Number
+24     VL_GR                          Y0000CO_GR                     CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR Val Trxn
+25     VL_GR_IC                       Y0000CO_GR_IC                  CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR_IC
+26     VL_WRX                         Y0000CO_AC_WRX                 D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Acum GR
+27     VL_WRX_IC                      Y0000CO_AC_WRX_IC              D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    AC WRX IC
+28     VL_BSV                         Y0000CO_BSV                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    BSV Val Trxn
+29     VL_BSV_IC                      Y0000CO_BSV_IC                 CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    BSV IC Val Trxn
+30     VL_PRD                         Y0000CO_PRD                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    PRD
+31     VL_PRD_IC                      Y0000CO_PRD_IC                 CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    PRD IC
+32     VL_FR1                         Y0000CO_FR1                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Freight Val Trxn
+33     VL_FR3                         Y0000CO_FR3                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Cust Val Trxn
+34     VL_BSX                         Y0000CO_BSX                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR/IR Imp Val Trxn
+35     VL_SER                         Y0000CO_SER                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    VAS Val Trxn
+36     VL_SER_IC                      Y0000CO_SER_IC                 CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    SER IC
+37     VL_HSL                         Y0000CO_HSL                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Bal Tr Crcy
+38     VL_WSL                         Y0000CO_WSL                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Bal Tr Crcy
+39     VL_ICP                         Y0000CO_COGS_ICP               D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    ICP intercompany price
+40     VL_UN_ICP                      Y0000CO_COGS_ICP               D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    ICP intercompany price
+41     VL_FX                          Y0000CO_FX                     D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    FX
+42     VL_TSL_PER                     Y0000CO_TSL_PER                CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    Trans. Price Per UOM
+43     VL_PRICE                       Y0000CO_VL_PRICE               CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    MAP Per Price Unit
+44     VL_PRICE_PER                   Y0000CO_VL_PRICE               CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    MAP Per Price Unit
+45     VL_PU_GR                       Y0000CO_UNIT_GR                CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    GR per Unit
+46     VL_PU_FR1                      Y0000CO_UNIT_FR1               CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    Freight per Unit
+47     VL_PU_FR3                      Y0000CO_UNIT_FR3               CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    Cust per Unit
+48     VL_PU_BSX                      Y0000CO_UNIT_BSX               CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    GR/IR Imp FX per unit
+49     VL_PU_SER                      Y0000CO_UNIT_SER               CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    VAS per unit
+50     VL_PER_SUM                     Y0000CO_UNIT_SUM               CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    Landed Cost per unit
+51     VL_PU_TOT                      Y0000CO_PU_TOT                 CURR 15     4                                  Y0000CO_COGS_DBG-RHCUR                    MAP Per UOM
+52     VL_PER_GR                      Y0000CO_GR                     CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR Val Trxn
+53     VL_PER_FR1                     Y0000CO_FR1                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Freight Val Trxn
+54     VL_PER_FR3                     Y0000CO_FR3                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Cust Val Trxn
+55     VL_PER_BSX                     Y0000CO_BSX                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR/IR Imp Val Trxn
+56     VL_PER_SER                     Y0000CO_SER                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    VAS Val Trxn
+57     QT_MSL                         Y0000CO_MSL                    QUAN 23     3                                  ACDOCA-RUNIT                              Change in Qty
+58     QT_RMSL                        Y0000CO_RMSL                   QUAN 23     3                                  ACDOCA-RUNIT                              Reference quantity
+59     QT_LBKUM                       LBKUM                          QUAN 13     3                                  ACDOCA-RUNIT                              Total Valuated Stock
+60     QT_MOV                         Y0000CO_MSL                    QUAN 23     3                                  ACDOCA-RUNIT                              Change in Qty
+61     QT_PER                         Y0000CO_MSL                    QUAN 23     3                                  ACDOCA-RUNIT                              Change in Qty
+62     QT_ACUM                        Y0000CO_TOT_QTTY               QUAN 23     3                                  ACDOCA-RUNIT                              Total Stock
+63     QT_INI_PER                     Y0000CO_TOT_QTTY               QUAN 23     3                                  ACDOCA-RUNIT                              Total Stock
+64     QT_HPEINH                      MLHPEINH                       DEC  5      0                                                                            Price Unit in Local Currency
+65     PER_GR                         Y0000CO_GR                     CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR Val Trxn
+66     PER_GR_IC                      Y0000CO_GR_IC                  CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR_IC
+67     PER_FR1                        Y0000CO_FR1                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Freight Val Trxn
+68     PER_FR3                        Y0000CO_FR3                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Cust Val Trxn
+69     PER_BSX                        Y0000CO_BSX                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR/IR Imp Val Trxn
+70     PER_SER                        Y0000CO_SER                    CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    VAS Val Trxn
+71     ACUM_GR                        Y0000CO_GR_IC                  CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR_IC
+72     ACUM_GR_IC                     Y0000CO_GR_IC                  CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    GR_IC
+73     ACUM_FR1                       Y0000CO_AC_FR1                 CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Acum Freight
+74     ACUM_FR3                       Y0000CO_AC_FR3                 CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Acum Cust
+75     ACUM_BSX                       Y0000CO_AC_BSX                 CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Acum GR/IR
+76     ACUM_SER                       Y0000CO_AC_SER                 CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Acum SER
+77     ACUM_TOT                       Y0000CO_AC_TOT                 CURR 23     2                                  Y0000CO_COGS_DBG-RHCUR                    Total Stock Val
+78     PERCENT_GR                     Y0000CO_PERCENT_GR             D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent GR
+79     PERCENT_FR1                    Y0000CO_PERCENT_FR1            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent FR1
+80     PERCENT_FR3                    Y0000CO_PERCENT_FR3            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent FR3
+81     PERCENT_BSX                    Y0000CO_PERCENT_BSX            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent BSX
+82     PERCENT_SER                    Y0000CO_PERCENT_SER            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Y0000CO_PERCENT_SER
+83     PERCENT_SUM                    Y0000CO_PERCENT_SUM            D34N 34     0                                  Y0000CO_COGS_DBG-RHCUR                    Percent SUM
+84     CK_CHANGE_ITEM                 CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+85     CK_CHANGE_PER                  CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+86     CK_CHANGE_ACUM                 CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+87     CK_WL                          CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+88     AVG_1                          CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+89     AVG_CK                         CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+90     DELTA_MODE                     CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+91     REFERENCE_MODE                 CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+92     BUDAT                          BUDAT                          DATS 8      0                                                                            Posting Date in the Document
+93     DOC                            BELNR_D                        CHAR 10     0                                                                            Document Number of an Accounting Document
+94     DOC_OLD                        BELNR_D                        CHAR 10     0                                                                            Document Number of an Accounting Document
+95     YEAR_1                         GJAHR                          NUMC 4      0                                                                            Fiscal Year
+96     POPER                          POPER                          NUMC 3      0                                                                            Posting Period
+97     GJAHR                          GJAHR                          NUMC 4      0                                                                            Fiscal Year
+98     CUR1ST                         FINS_CURRK                     CUKY 5      0                                                                            Global Currency
+99     MAKTX                          MAKTX                          CHAR 40     0                                                                            Material Description
+100    TSTAMP                         TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+101    BP                             CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+102    LIFNR                          LIFNR                          CHAR 10     0                                                                            Account Number of Supplier
+103    KUNNR                          KUNNR                          CHAR 10     0                                                                            Customer Number
+104    INV_MOV_CATEG                  FBV_INV_MOV_CATEG              CHAR 1      0                                                                            Balance Sheet Valuation: Inventory Movement Category
+105    AWREF                          AWREF                          CHAR 10     0                                                                            Reference Doc. Number
+106    AWORG                          AWORG                          CHAR 10     0                                                                            Reference Organizational Units
+107    HPEINH                         MLHPEINH                       DEC  5      0                                                                            Price Unit in Local Currency
+108    RHCUR                          FINS_CURRH                     CUKY 5      0                                                                            Company Code Currency
+109    RWCUR                          RWCUR                          CUKY 5      0                                                                            Currency key of the original transaction currency
+110    MLCATEG                        ML_KATEGORIE                   CHAR 2      0                                                                            Category in Material Update Structure
+111    SOURCE                         CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+112    PERIOD_LOW                     JAHRPER                        NUMC 7      0                                                                            Period/Year
+113    FACTOR                         CURRDEC                        INT1 3      0                                                                            Number of decimal places
+114    CURRDEC                        CURRDEC                        INT1 3      0                                                                            Number of decimal places
+115    CURKEY                         CURRDEC                        INT1 3      0                                                                            Number of decimal places

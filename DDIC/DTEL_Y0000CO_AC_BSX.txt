@@ -1,0 +1,11 @@
+DTEL Y0000CO_AC_BSX - Acum GR/IR
+Domain           : AFLE13D2O16N_TO_23D2O30N
+Data type        : CURR
+Length / Decimals: 23 / 2
+Short label      : Acum GR/IR
+Medium label     : Acum GR/IR
+Long label       : Acum GR/IR
+Heading          : Acum GR/IR
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

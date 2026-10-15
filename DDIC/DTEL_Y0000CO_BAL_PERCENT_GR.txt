@@ -1,0 +1,11 @@
+DTEL Y0000CO_BAL_PERCENT_GR - PERCENT_GR
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Perc GR
+Medium label     : Percent GR
+Long label       : Percent GR
+Heading          : Percent GR
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

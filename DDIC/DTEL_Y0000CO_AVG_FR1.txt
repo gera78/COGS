@@ -1,0 +1,11 @@
+DTEL Y0000CO_AVG_FR1 - AVG - FR1
+Domain           :
+Data type        : D34N
+Length / Decimals: 34 / 0
+Short label      : Avg FR1
+Medium label     : Avg FR1
+Long label       : Avg FR1
+Heading          : Avg FR1
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

@@ -1,0 +1,25 @@
+TABL Y0000CO_COGS_QUE - COGS - Queue Job
+Table class      : TRANSP
+Delivery class   : A
+Client dependent : X
+Data class/size  : APPL1 / 1
+Buffering        : N
+Last changed     : AMORIMM 2026-08-28
+
+POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG   DEC CHECKTABLE                     CURR/QUAN REF                             DESCRIPTION
+1    X MANDT                          MANDT                          CLNT 3      0                                                                            Client
+2    X SEQ_ID                         Y0000CO_COGS_SEQ_ID            INT4 10     0                                                                            Job - Seq ID
+3      BUKRS                          BUKRS                          CHAR 4      0                                                                            Company Code
+4      FISCYEARPER                    JAHRPER                        NUMC 7      0                                                                            Period/Year
+5      STATUS                         CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+6      RUN_ID                         Y0000CO_RUN_ID                 INT4 10     0                                                                            COGS Run ID
+7      CREATED_AT                     TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+8      JOBCOUNT                       BTCJOBCNT                      CHAR 8      0                                                                            Job ID
+9      VALCKM3                        Y0000CO_VALCKM3                CHAR 1      0                                                                            COGS - Validate CKM3 in ParallelCKM3 Paral
+10     VALCHECK                       Y0000CO_VALCHECK               CHAR 1      0                                                                            COGS - Validate VALCHECK in Parallel
+11     PRCDIF                         DEC6_2                         DEC  8      2                                                                            Maximum runtime in microseconds
+12     VALTOL                         DEC6_2                         DEC  8      2                                                                            Maximum runtime in microseconds
+13     BLDREF                         CHAR1                          CHAR 1      0                                                                            Single-Character Flag
+14     STARTED_AT                     TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+15     FINISHED_AT                    TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
+16     DURATION_SEC                   INT4                           INT4 10     0                                                                            4 Byte Signed Integer

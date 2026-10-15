@@ -1,0 +1,11 @@
+DTEL Y0000CO_COGS_CK3_DIFF_QTTY - DIFF_QTTY
+Domain           : MENG13V
+Data type        : QUAN
+Length / Decimals: 13 / 3
+Short label      : Diff Qtty
+Medium label     : Diff Qtty
+Long label       : Diff Qtty
+Heading          : Diff Qtty
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19

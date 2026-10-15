@@ -1,0 +1,11 @@
+DTEL Y0000CO_VL_PRICE - MAP Per Price Unit
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : MAP PerPrU
+Medium label     : MAP Per Price Unit
+Long label       : MAP Per Price Unit
+Heading          : MAP Per Price Unit
+Search help      :
+Parameter ID     :
+Last changed     : AMORIMM 2026-08-19
