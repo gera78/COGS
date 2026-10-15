@@ -16,7 +16,7 @@ Especificação e plano de implementação para aprovação. Nenhum código foi 
 | GI_FX | GI_MRATE_ACC / GI_INVCURR_ACC; 0 se divisor = 0 |
 | DOC_FX | HSL / WSL da linha; 0 se WSL = 0 |
 | Sem taxa válida | Linha não acumula; campos de linha ficam vazios; registrada no log |
-| Estorno de WL | Linha com `XREVERSING = 'X'` sai dos acumuladores usando a **taxa do documento original**; sem original → taxa da própria BUDAT + log. **Pendente de validação do chefe** |
+| Estorno de WL | Documento original (`ACDOCA-XREVERSED = 'X'`) acumula normalmente, com a taxa da sua BUDAT. Documento de estorno (`ACDOCA-XREVERSING = 'X'`) entra com sinal invertido usando a **taxa da BUDAT do original** (original = `BKPF-STBLG/STJAH` do estorno → `BKPF-BUDAT`). Original + estorno somam zero nos dois acumuladores, sem resíduo de câmbio, independente de caírem no mesmo período ou em execuções diferentes. Original não encontrado → taxa da BUDAT do próprio estorno + log. **Tratamento pendente de validação do chefe** |
 
 Plantas com conversão efetiva hoje: 9020 (SEK), 9060 (PLN), 9170 (GBP). Demais plantas: GI_CURR = EUR, MRATE = 1.
 
@@ -107,7 +107,7 @@ Campos adicionados no fim de tabelas transparentes: a ativação ajusta a tabela
 | **novo** `fx_get_plant_currency` | T001W-LAND1 → T005-WAERS, com cache por planta |
 | **novo** `fx_get_rate` | `READ_EXCHANGE_RATE` tipo M, cache por (de, para, data), regra dos 45 dias, taxa 1 se moedas iguais |
 | **novo** `fx_calc_item` | Chamado em `fill_out_item` antes do APPEND. Só se `gv_fx_active`, `gv_blart ∈ gr_fx_blart` e `gv_avg` inicial. Calcula MRATE, GI_MRATE, GI_INVCURR, atualiza acumulados (estorno: sinal + taxa do original), GI_FX e DOC_FX, e preenche `gs_out_item` |
-| **novo** `fx_get_original_budat` | Para estorno: BUDAT do documento original (ACDOCA, via referência de estorno). Detalhe a confirmar no sistema |
+| **novo** `fx_get_original_budat` | Para linha com `XREVERSING = 'X'`: BKPF do estorno → `STBLG/STJAH` → BKPF do original → `BUDAT` (cache por documento) |
 | `set_variables_acdoca` | Copia `xreversing` para `gv_xreversing` |
 | `clear_var_accumulated` | Limpa os acumulados de GI |
 | `load_opening_balance` | Lê `gi_curr`, `gi_mrate_acc`, `gi_invcurr_acc` da BAL |
@@ -138,4 +138,4 @@ Y0000CO_COGS, Y0000CO_COGS_ADMIN (programas principais), SCR/SCR_ADM, SSO/SSO_AD
 ## 5. Pendências
 
 - **Estorno de WL**: validar com o chefe se existe como WL e se o tratamento acima (taxa do original) é o desejado.
-- **Referência do estorno na ACDOCA**: confirmar no sistema os campos que apontam o documento original.
+- **Referência do estorno**: confirmar com um exemplo real que, no BKPF do documento de **estorno**, `STBLG/STJAH` apontam para o documento **original** (o SAP preenche nos dois sentidos).
