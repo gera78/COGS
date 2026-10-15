@@ -1,0 +1,710 @@
+*&---------------------------------------------------------------------*
+*& Report Y0000_DDIC_EXPORT
+*&---------------------------------------------------------------------*
+*& Exports ABAP Dictionary definitions to plain-text files, one .txt
+*& per object, into a folder on the user's PC (SAP GUI download).
+*&
+*& Supported object types (file name prefix):
+*&   TABL - transparent tables, structures and append structures
+*&   DTEL - data elements
+*&   DOMA - domains (with fixed values)
+*&   TTYP - table types
+*&
+*& Objects to export can be given in two ways (combinable):
+*&   S_PROG - program names: every DDIC object referenced by the program
+*&            and all of its includes (D010INC) is collected from the
+*&            where-used index (WBCROSSGT). If nothing is found, update
+*&            the program's navigation index (SE38 > Utilities > Update
+*&            Navigation Index) or list the objects by name instead.
+*&   S_TABL / S_DTEL / S_DOMA / S_TTYP - object names or patterns
+*&            (e.g. Y0000CO_COGS*).
+*&
+*& P_DEEP follows references (field data elements, .INCLUDEs, append
+*& structures, nested structures / table types, check tables, domains,
+*& value tables, table type row types). By default only customer objects
+*& (Y*/Z*) are followed; P_STD also exports referenced SAP standard
+*& objects. Objects named explicitly in S_TABL..S_TTYP are always
+*& exported, standard or not.
+*&
+*& An _INDEX.txt listing every exported object is written as well.
+*&
+*& Text symbols:
+*&   B01 'Objects'    B02 'Options'
+*& Selection texts:
+*&   S_PROG  'Programs (where-used)'   S_TABL 'Tables / structures'
+*&   S_DTEL  'Data elements'           S_DOMA 'Domains'
+*&   S_TTYP  'Table types'             P_DEEP 'Follow references'
+*&   P_STD   'Include SAP standard'    P_LANGU 'Language'
+*&   P_DIR   'Target folder (PC)'
+*&---------------------------------------------------------------------*
+REPORT y0000_ddic_export.
+
+TYPES: BEGIN OF ty_obj,
+         objtype TYPE c LENGTH 4,          " TABL / DTEL / DOMA / TTYP
+         objname TYPE ddobjname,
+       END OF ty_obj,
+       tt_obj_sorted TYPE SORTED TABLE OF ty_obj
+                     WITH UNIQUE KEY objtype objname,
+       tt_names      TYPE STANDARD TABLE OF ddobjname WITH EMPTY KEY.
+
+DATA: gv_progname TYPE trdir-name,
+      gv_tabname  TYPE dd02l-tabname,
+      gv_rollname TYPE dd04l-rollname,
+      gv_domname  TYPE dd01l-domname,
+      gv_typename TYPE dd40l-typename.
+
+DATA: gt_todo  TYPE STANDARD TABLE OF ty_obj WITH EMPTY KEY,
+      gt_done  TYPE tt_obj_sorted,
+      gt_index TYPE string_table,
+      gv_sep   TYPE c LENGTH 1,
+      gv_ok    TYPE i,
+      gv_err   TYPE i.
+
+*---------------------------------------------------------------------*
+* Selection screen
+*---------------------------------------------------------------------*
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-b01.
+  SELECT-OPTIONS: s_prog FOR gv_progname,
+                  s_tabl FOR gv_tabname,
+                  s_dtel FOR gv_rollname,
+                  s_doma FOR gv_domname,
+                  s_ttyp FOR gv_typename.
+SELECTION-SCREEN END OF BLOCK b01.
+
+SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE TEXT-b02.
+  PARAMETERS: p_deep  AS CHECKBOX DEFAULT 'X',
+              p_std   AS CHECKBOX DEFAULT ' ',
+              p_langu TYPE sy-langu DEFAULT sy-langu,
+              p_dir   TYPE string LOWER CASE OBLIGATORY.
+SELECTION-SCREEN END OF BLOCK b02.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_dir.
+  cl_gui_frontend_services=>directory_browse(
+    CHANGING
+      selected_folder = p_dir
+    EXCEPTIONS
+      OTHERS          = 1 ).
+
+*---------------------------------------------------------------------*
+* START-OF-SELECTION
+*---------------------------------------------------------------------*
+START-OF-SELECTION.
+
+  IF s_prog[] IS INITIAL AND s_tabl[] IS INITIAL AND s_dtel[] IS INITIAL
+     AND s_doma[] IS INITIAL AND s_ttyp[] IS INITIAL.
+    MESSAGE 'Enter at least one program or DDIC object' TYPE 'S'
+      DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  cl_gui_frontend_services=>get_file_separator(
+    CHANGING
+      file_separator = gv_sep
+    EXCEPTIONS
+      OTHERS         = 1 ).
+  IF gv_sep IS INITIAL.
+    gv_sep = '\'.
+  ENDIF.
+
+  PERFORM collect_by_name.
+  PERFORM collect_from_programs.
+  PERFORM process_worklist.
+  PERFORM write_index.
+
+*&---------------------------------------------------------------------*
+*& FORM collect_by_name
+*&---------------------------------------------------------------------*
+*& Objects named explicitly on the selection screen - always exported,
+*& even when they are SAP standard.
+*&---------------------------------------------------------------------*
+FORM collect_by_name.
+
+  DATA lt_names TYPE tt_names.
+
+  IF s_tabl[] IS NOT INITIAL.
+    SELECT DISTINCT tabname FROM dd02l
+      WHERE tabname IN @s_tabl AND as4local = 'A'
+      INTO TABLE @lt_names.
+    LOOP AT lt_names INTO DATA(lv_tabl).
+      PERFORM add_obj USING 'TABL' lv_tabl abap_true.
+    ENDLOOP.
+  ENDIF.
+
+  IF s_dtel[] IS NOT INITIAL.
+    SELECT DISTINCT rollname FROM dd04l
+      WHERE rollname IN @s_dtel AND as4local = 'A'
+      INTO TABLE @lt_names.
+    LOOP AT lt_names INTO DATA(lv_dtel).
+      PERFORM add_obj USING 'DTEL' lv_dtel abap_true.
+    ENDLOOP.
+  ENDIF.
+
+  IF s_doma[] IS NOT INITIAL.
+    SELECT DISTINCT domname FROM dd01l
+      WHERE domname IN @s_doma AND as4local = 'A'
+      INTO TABLE @lt_names.
+    LOOP AT lt_names INTO DATA(lv_doma).
+      PERFORM add_obj USING 'DOMA' lv_doma abap_true.
+    ENDLOOP.
+  ENDIF.
+
+  IF s_ttyp[] IS NOT INITIAL.
+    SELECT DISTINCT typename FROM dd40l
+      WHERE typename IN @s_ttyp AND as4local = 'A'
+      INTO TABLE @lt_names.
+    LOOP AT lt_names INTO DATA(lv_ttyp).
+      PERFORM add_obj USING 'TTYP' lv_ttyp abap_true.
+    ENDLOOP.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM collect_from_programs
+*&---------------------------------------------------------------------*
+*& Collects the DDIC types referenced by the programs in S_PROG and all
+*& of their includes, from the where-used index (WBCROSSGT, OTYPE 'TY').
+*& Component references come as 'TYPE\TY:COMPONENT' - only the part
+*& before the first '\' is kept.
+*&---------------------------------------------------------------------*
+FORM collect_from_programs.
+
+  DATA: lt_progs TYPE STANDARD TABLE OF progname WITH EMPTY KEY,
+        lt_all   TYPE STANDARD TABLE OF progname WITH EMPTY KEY,
+        lt_refs  TYPE STANDARD TABLE OF wbcrossgt-name WITH EMPTY KEY,
+        lv_name  TYPE string,
+        lv_rest  TYPE string.
+
+  CHECK s_prog[] IS NOT INITIAL.
+
+  SELECT name FROM trdir
+    WHERE name IN @s_prog
+    INTO TABLE @lt_progs.
+  IF lt_progs IS INITIAL.
+    APPEND |WARNING: no program found for S_PROG| TO gt_index.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_progs INTO DATA(lv_prog).
+    APPEND lv_prog TO lt_all.
+    SELECT include FROM d010inc
+      WHERE master = @lv_prog
+      APPENDING TABLE @lt_all.
+  ENDLOOP.
+  SORT lt_all.
+  DELETE ADJACENT DUPLICATES FROM lt_all.
+
+  SELECT DISTINCT name FROM wbcrossgt
+    FOR ALL ENTRIES IN @lt_all
+    WHERE include = @lt_all-table_line
+      AND otype   = 'TY'
+    INTO TABLE @lt_refs.
+  IF lt_refs IS INITIAL.
+    APPEND |WARNING: where-used index returned nothing for S_PROG | &&
+           |- update the navigation index or list objects by name|
+      TO gt_index.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_refs INTO DATA(lv_ref).
+    CLEAR: lv_name, lv_rest.
+    SPLIT lv_ref AT '\' INTO lv_name lv_rest.
+    PERFORM add_ref USING lv_name.
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM add_ref
+*&---------------------------------------------------------------------*
+*& Adds a referenced name, resolving its object type from the DDIC.
+*& Names that are not a table/structure, table type, data element or
+*& domain (classes, built-in types, ...) are silently ignored.
+*&---------------------------------------------------------------------*
+FORM add_ref USING pv_name TYPE csequence.
+
+  DATA lv_name TYPE ddobjname.
+
+  CHECK pv_name IS NOT INITIAL.
+  CHECK strlen( pv_name ) <= 30.
+  lv_name = pv_name.
+  TRANSLATE lv_name TO UPPER CASE.
+
+  " Skip the DB lookups for standard names when they would be dropped
+  IF p_std = abap_false.
+    CHECK lv_name(1) = 'Y' OR lv_name(1) = 'Z'.
+  ENDIF.
+
+  SELECT SINGLE tabname FROM dd02l
+    WHERE tabname = @lv_name AND as4local = 'A'
+    INTO @DATA(lv_tabl).
+  IF sy-subrc = 0.
+    PERFORM add_obj USING 'TABL' lv_name abap_false.
+    RETURN.
+  ENDIF.
+
+  SELECT SINGLE typename FROM dd40l
+    WHERE typename = @lv_name AND as4local = 'A'
+    INTO @DATA(lv_ttyp).
+  IF sy-subrc = 0.
+    PERFORM add_obj USING 'TTYP' lv_name abap_false.
+    RETURN.
+  ENDIF.
+
+  SELECT SINGLE rollname FROM dd04l
+    WHERE rollname = @lv_name AND as4local = 'A'
+    INTO @DATA(lv_dtel).
+  IF sy-subrc = 0.
+    PERFORM add_obj USING 'DTEL' lv_name abap_false.
+    RETURN.
+  ENDIF.
+
+  SELECT SINGLE domname FROM dd01l
+    WHERE domname = @lv_name AND as4local = 'A'
+    INTO @DATA(lv_doma).
+  IF sy-subrc = 0.
+    PERFORM add_obj USING 'DOMA' lv_name abap_false.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM add_obj
+*&---------------------------------------------------------------------*
+*& Queues an object once. PV_FORCE = 'X' skips the Y*/Z* filter
+*& (objects named explicitly on the selection screen).
+*&---------------------------------------------------------------------*
+FORM add_obj USING pv_type  TYPE ty_obj-objtype
+                   pv_name  TYPE csequence
+                   pv_force TYPE abap_bool.
+
+  DATA ls_obj TYPE ty_obj.
+
+  CHECK pv_name IS NOT INITIAL.
+  ls_obj-objtype = pv_type.
+  ls_obj-objname = pv_name.
+
+  IF pv_force = abap_false AND p_std = abap_false.
+    CHECK ls_obj-objname(1) = 'Y' OR ls_obj-objname(1) = 'Z'.
+  ENDIF.
+
+  READ TABLE gt_done TRANSPORTING NO FIELDS
+    WITH TABLE KEY objtype = ls_obj-objtype
+                   objname = ls_obj-objname.
+  CHECK sy-subrc <> 0.
+
+  INSERT ls_obj INTO TABLE gt_done.
+  APPEND ls_obj TO gt_todo.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM process_worklist
+*&---------------------------------------------------------------------*
+*& GT_TODO grows while it is processed (P_DEEP adds references), so it
+*& is walked by index instead of LOOP.
+*&---------------------------------------------------------------------*
+FORM process_worklist.
+
+  DATA lv_idx TYPE i VALUE 1.
+
+  WHILE lv_idx <= lines( gt_todo ).
+    READ TABLE gt_todo INDEX lv_idx INTO DATA(ls_obj).
+    CASE ls_obj-objtype.
+      WHEN 'TABL'.
+        PERFORM export_tabl USING ls_obj-objname.
+      WHEN 'DTEL'.
+        PERFORM export_dtel USING ls_obj-objname.
+      WHEN 'DOMA'.
+        PERFORM export_doma USING ls_obj-objname.
+      WHEN 'TTYP'.
+        PERFORM export_ttyp USING ls_obj-objname.
+    ENDCASE.
+    lv_idx = lv_idx + 1.
+  ENDWHILE.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM export_tabl
+*&---------------------------------------------------------------------*
+FORM export_tabl USING pv_name TYPE ddobjname.
+
+  DATA: ls_dd02v TYPE dd02v,
+        ls_dd09l TYPE dd09l,
+        lt_dd03p TYPE STANDARD TABLE OF dd03p,
+        lt_dd05m TYPE STANDARD TABLE OF dd05m,
+        lt_dd08v TYPE STANDARD TABLE OF dd08v,
+        lt_dd12v TYPE STANDARD TABLE OF dd12v,
+        lt_dd17v TYPE STANDARD TABLE OF dd17v,
+        lt_names TYPE tt_names,
+        lt_out   TYPE string_table,
+        lv_type  TYPE string,
+        lv_ref   TYPE string.
+
+  CALL FUNCTION 'DDIF_TABL_GET'
+    EXPORTING
+      name          = pv_name
+      state         = 'A'
+      langu         = p_langu
+    IMPORTING
+      dd02v_wa      = ls_dd02v
+      dd09l_wa      = ls_dd09l
+    TABLES
+      dd03p_tab     = lt_dd03p
+      dd05m_tab     = lt_dd05m
+      dd08v_tab     = lt_dd08v
+      dd12v_tab     = lt_dd12v
+      dd17v_tab     = lt_dd17v
+    EXCEPTIONS
+      illegal_input = 1
+      OTHERS        = 2.
+  IF sy-subrc <> 0 OR ls_dd02v-tabname IS INITIAL.
+    PERFORM log_error USING 'TABL' pv_name.
+    RETURN.
+  ENDIF.
+
+  APPEND |TABL { ls_dd02v-tabname } - { ls_dd02v-ddtext }| TO lt_out.
+  APPEND |Table class      : { ls_dd02v-tabclass }| TO lt_out.
+  IF ls_dd02v-tabclass = 'APPEND'.
+    APPEND |Appended to      : { ls_dd02v-sqltab }| TO lt_out.
+  ENDIF.
+  IF ls_dd02v-tabclass = 'TRANSP' OR ls_dd02v-tabclass = 'POOL'
+     OR ls_dd02v-tabclass = 'CLUSTER'.
+    APPEND |Delivery class   : { ls_dd02v-contflag }| TO lt_out.
+    APPEND |Client dependent : { ls_dd02v-clidep }| TO lt_out.
+    APPEND |Data class/size  : { ls_dd09l-tabart } / { ls_dd09l-tabkat }|
+      TO lt_out.
+    APPEND |Buffering        : { ls_dd09l-bufallow } { ls_dd09l-pufferung }|
+      TO lt_out.
+  ENDIF.
+  APPEND |Last changed     : { ls_dd02v-as4user } { ls_dd02v-as4date DATE = ISO }|
+    TO lt_out.
+  APPEND `` TO lt_out.
+
+  APPEND |{ 'POS' WIDTH = 5 }{ 'K' WIDTH = 2 }{ 'FIELD' WIDTH = 31 }| &&
+         |{ 'DATA ELEMENT / TYPE' WIDTH = 31 }{ 'DTYP' WIDTH = 5 }| &&
+         |{ 'LENG' WIDTH = 7 }{ 'DEC' WIDTH = 4 }| &&
+         |{ 'CHECKTABLE' WIDTH = 31 }{ 'CURR/QUAN REF' WIDTH = 42 }| &&
+         |DESCRIPTION| TO lt_out.
+
+  SORT lt_dd03p BY position.
+  LOOP AT lt_dd03p INTO DATA(ls_f).
+
+    CLEAR: lv_type, lv_ref.
+    IF ls_f-rollname IS NOT INITIAL.
+      lv_type = ls_f-rollname.
+    ELSEIF ls_f-fieldname(1) = '.'.
+      lv_type = ls_f-precfield.          " .INCLUDE / .APPEND structure
+    ENDIF.
+    IF ls_f-reftable IS NOT INITIAL.
+      lv_ref = |{ ls_f-reftable }-{ ls_f-reffield }|.
+    ENDIF.
+
+    APPEND |{ CONV i( ls_f-position ) WIDTH = 5 ALIGN = LEFT }| &&
+           |{ ls_f-keyflag WIDTH = 2 }{ ls_f-fieldname WIDTH = 31 }| &&
+           |{ lv_type WIDTH = 31 }{ ls_f-datatype WIDTH = 5 }| &&
+           |{ CONV i( ls_f-leng ) WIDTH = 7 ALIGN = LEFT }| &&
+           |{ CONV i( ls_f-decimals ) WIDTH = 4 ALIGN = LEFT }| &&
+           |{ ls_f-checktable WIDTH = 31 }{ lv_ref WIDTH = 42 }| &&
+           |{ ls_f-ddtext }| TO lt_out.
+
+    IF p_deep = abap_true.
+      PERFORM add_ref USING ls_f-rollname.
+      PERFORM add_ref USING ls_f-precfield.
+      IF ls_f-checktable <> '*'.
+        PERFORM add_ref USING ls_f-checktable.
+      ENDIF.
+      PERFORM add_ref USING ls_f-reftable.
+    ENDIF.
+
+  ENDLOOP.
+
+  IF lt_dd08v IS NOT INITIAL.
+    APPEND `` TO lt_out.
+    APPEND `Foreign keys:` TO lt_out.
+    LOOP AT lt_dd08v INTO DATA(ls_fk).
+      APPEND |  { ls_fk-fieldname WIDTH = 31 }-> { ls_fk-checktable }| &&
+             |  (card { ls_fk-cardleft }:{ ls_fk-card })| TO lt_out.
+    ENDLOOP.
+  ENDIF.
+
+  IF lt_dd12v IS NOT INITIAL.
+    APPEND `` TO lt_out.
+    APPEND `Secondary indexes:` TO lt_out.
+    LOOP AT lt_dd12v INTO DATA(ls_ix).
+      DATA(lv_fields) = ``.
+      LOOP AT lt_dd17v INTO DATA(ls_ixf) WHERE indexname = ls_ix-indexname.
+        lv_fields = |{ lv_fields } { ls_ixf-fieldname }|.
+      ENDLOOP.
+      APPEND |  { ls_ix-indexname } { COND string( WHEN ls_ix-uniqueflag = abap_true
+                                                   THEN `(unique) ` ) }| &&
+             |- { ls_ix-ddtext } :{ lv_fields }| TO lt_out.
+    ENDLOOP.
+  ENDIF.
+
+  " Append structures are separate DD02L entries pointing to this table
+  IF ls_dd02v-tabclass <> 'APPEND'.
+    SELECT DISTINCT tabname FROM dd02l
+      WHERE sqltab = @pv_name AND tabclass = 'APPEND' AND as4local = 'A'
+      INTO TABLE @lt_names.
+    IF lt_names IS NOT INITIAL.
+      APPEND `` TO lt_out.
+      APPEND `Append structures:` TO lt_out.
+      LOOP AT lt_names INTO DATA(lv_app).
+        APPEND |  { lv_app }| TO lt_out.
+        IF p_deep = abap_true.
+          PERFORM add_obj USING 'TABL' lv_app abap_false.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+  ENDIF.
+
+  PERFORM save_file USING 'TABL' pv_name ls_dd02v-ddtext CHANGING lt_out.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM export_dtel
+*&---------------------------------------------------------------------*
+FORM export_dtel USING pv_name TYPE ddobjname.
+
+  DATA: ls_dd04v TYPE dd04v,
+        lt_out   TYPE string_table.
+
+  CALL FUNCTION 'DDIF_DTEL_GET'
+    EXPORTING
+      name          = pv_name
+      state         = 'A'
+      langu         = p_langu
+    IMPORTING
+      dd04v_wa      = ls_dd04v
+    EXCEPTIONS
+      illegal_input = 1
+      OTHERS        = 2.
+  IF sy-subrc <> 0 OR ls_dd04v-rollname IS INITIAL.
+    PERFORM log_error USING 'DTEL' pv_name.
+    RETURN.
+  ENDIF.
+
+  APPEND |DTEL { ls_dd04v-rollname } - { ls_dd04v-ddtext }| TO lt_out.
+  APPEND |Domain           : { ls_dd04v-domname }| TO lt_out.
+  APPEND |Data type        : { ls_dd04v-datatype }| TO lt_out.
+  APPEND |Length / Decimals: { CONV i( ls_dd04v-leng ) } / { CONV i( ls_dd04v-decimals ) }|
+    TO lt_out.
+  APPEND |Short label      : { ls_dd04v-scrtext_s }| TO lt_out.
+  APPEND |Medium label     : { ls_dd04v-scrtext_m }| TO lt_out.
+  APPEND |Long label       : { ls_dd04v-scrtext_l }| TO lt_out.
+  APPEND |Heading          : { ls_dd04v-reptext }| TO lt_out.
+  APPEND |Search help      : { ls_dd04v-shlpname }| TO lt_out.
+  APPEND |Parameter ID     : { ls_dd04v-memoryid }| TO lt_out.
+  APPEND |Last changed     : { ls_dd04v-as4user } { ls_dd04v-as4date DATE = ISO }|
+    TO lt_out.
+
+  IF p_deep = abap_true.
+    PERFORM add_ref USING ls_dd04v-domname.
+  ENDIF.
+
+  PERFORM save_file USING 'DTEL' pv_name ls_dd04v-ddtext CHANGING lt_out.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM export_doma
+*&---------------------------------------------------------------------*
+FORM export_doma USING pv_name TYPE ddobjname.
+
+  DATA: ls_dd01v TYPE dd01v,
+        lt_dd07v TYPE STANDARD TABLE OF dd07v,
+        lt_out   TYPE string_table.
+
+  CALL FUNCTION 'DDIF_DOMA_GET'
+    EXPORTING
+      name          = pv_name
+      state         = 'A'
+      langu         = p_langu
+    IMPORTING
+      dd01v_wa      = ls_dd01v
+    TABLES
+      dd07v_tab     = lt_dd07v
+    EXCEPTIONS
+      illegal_input = 1
+      OTHERS        = 2.
+  IF sy-subrc <> 0 OR ls_dd01v-domname IS INITIAL.
+    PERFORM log_error USING 'DOMA' pv_name.
+    RETURN.
+  ENDIF.
+
+  APPEND |DOMA { ls_dd01v-domname } - { ls_dd01v-ddtext }| TO lt_out.
+  APPEND |Data type        : { ls_dd01v-datatype }| TO lt_out.
+  APPEND |Length / Decimals: { CONV i( ls_dd01v-leng ) } / { CONV i( ls_dd01v-decimals ) }|
+    TO lt_out.
+  APPEND |Output length    : { CONV i( ls_dd01v-outputlen ) }| TO lt_out.
+  APPEND |Lowercase        : { ls_dd01v-lowercase }| TO lt_out.
+  APPEND |Sign             : { ls_dd01v-signflag }| TO lt_out.
+  APPEND |Conversion exit  : { ls_dd01v-convexit }| TO lt_out.
+  APPEND |Value table      : { ls_dd01v-entitytab }| TO lt_out.
+  APPEND |Last changed     : { ls_dd01v-as4user } { ls_dd01v-as4date DATE = ISO }|
+    TO lt_out.
+
+  IF lt_dd07v IS NOT INITIAL.
+    APPEND `` TO lt_out.
+    APPEND `Fixed values:` TO lt_out.
+    SORT lt_dd07v BY valpos.
+    LOOP AT lt_dd07v INTO DATA(ls_val).
+      APPEND |  { ls_val-domvalue_l WIDTH = 12 }| &&
+             |{ COND string( WHEN ls_val-domvalue_h IS NOT INITIAL
+                             THEN |.. { ls_val-domvalue_h } | ) }| &&
+             |{ ls_val-ddtext }| TO lt_out.
+    ENDLOOP.
+  ENDIF.
+
+  IF p_deep = abap_true.
+    PERFORM add_ref USING ls_dd01v-entitytab.
+  ENDIF.
+
+  PERFORM save_file USING 'DOMA' pv_name ls_dd01v-ddtext CHANGING lt_out.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM export_ttyp
+*&---------------------------------------------------------------------*
+FORM export_ttyp USING pv_name TYPE ddobjname.
+
+  DATA: ls_dd40v TYPE dd40v,
+        lt_dd42v TYPE STANDARD TABLE OF dd42v,
+        lt_out   TYPE string_table.
+
+  CALL FUNCTION 'DDIF_TTYP_GET'
+    EXPORTING
+      name          = pv_name
+      state         = 'A'
+      langu         = p_langu
+    IMPORTING
+      dd40v_wa      = ls_dd40v
+    TABLES
+      dd42v_tab     = lt_dd42v
+    EXCEPTIONS
+      illegal_input = 1
+      OTHERS        = 2.
+  IF sy-subrc <> 0 OR ls_dd40v-typename IS INITIAL.
+    PERFORM log_error USING 'TTYP' pv_name.
+    RETURN.
+  ENDIF.
+
+  APPEND |TTYP { ls_dd40v-typename } - { ls_dd40v-ddtext }| TO lt_out.
+  APPEND |Row type         : { ls_dd40v-rowtype } (kind { ls_dd40v-rowkind })|
+    TO lt_out.
+  IF ls_dd40v-rowtype IS INITIAL.
+    APPEND |Built-in type    : { ls_dd40v-datatype } { CONV i( ls_dd40v-leng ) } | &&
+           |/ { CONV i( ls_dd40v-decimals ) }| TO lt_out.
+  ENDIF.
+  APPEND |Access mode      : { ls_dd40v-accessmode } (T=standard S=sorted H=hashed)|
+    TO lt_out.
+  APPEND |Key definition   : { ls_dd40v-keydef } / kind { ls_dd40v-keykind }|
+    TO lt_out.
+  IF lt_dd42v IS NOT INITIAL.
+    DATA(lv_keys) = ``.
+    SORT lt_dd42v BY keyfdpos.
+    LOOP AT lt_dd42v INTO DATA(ls_key).
+      lv_keys = |{ lv_keys } { ls_key-keyfield }|.
+    ENDLOOP.
+    APPEND |Key fields       :{ lv_keys }| TO lt_out.
+  ENDIF.
+  APPEND |Last changed     : { ls_dd40v-as4user } { ls_dd40v-as4date DATE = ISO }|
+    TO lt_out.
+
+  IF p_deep = abap_true.
+    PERFORM add_ref USING ls_dd40v-rowtype.
+  ENDIF.
+
+  PERFORM save_file USING 'TTYP' pv_name ls_dd40v-ddtext CHANGING lt_out.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM save_file
+*&---------------------------------------------------------------------*
+*& Writes <P_DIR>\<TYPE>_<NAME>.txt (UTF-8). Namespace slashes in the
+*& object name are replaced by '#' to keep a valid file name.
+*&---------------------------------------------------------------------*
+FORM save_file USING    pv_type TYPE ty_obj-objtype
+                        pv_name TYPE ddobjname
+                        pv_text TYPE csequence
+               CHANGING pt_out  TYPE string_table.
+
+  DATA: lv_name TYPE string,
+        lv_file TYPE string.
+
+  lv_name = pv_name.
+  REPLACE ALL OCCURRENCES OF '/' IN lv_name WITH '#'.
+  lv_file = |{ p_dir }{ gv_sep }{ pv_type }_{ lv_name }.txt|.
+
+  cl_gui_frontend_services=>gui_download(
+    EXPORTING
+      filename = lv_file
+      filetype = 'ASC'
+      codepage = '4110'
+    CHANGING
+      data_tab = pt_out
+    EXCEPTIONS
+      OTHERS   = 1 ).
+  IF sy-subrc <> 0.
+    APPEND |ERROR { pv_type } { pv_name WIDTH = 31 }download failed: { lv_file }|
+      TO gt_index.
+    gv_err = gv_err + 1.
+    RETURN.
+  ENDIF.
+
+  APPEND |{ pv_type } { pv_name WIDTH = 31 }{ pv_text }| TO gt_index.
+  gv_ok = gv_ok + 1.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM log_error
+*&---------------------------------------------------------------------*
+FORM log_error USING pv_type TYPE ty_obj-objtype
+                     pv_name TYPE ddobjname.
+
+  APPEND |ERROR { pv_type } { pv_name WIDTH = 31 }not found or not active|
+    TO gt_index.
+  gv_err = gv_err + 1.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM write_index
+*&---------------------------------------------------------------------*
+*& Saves _INDEX.txt (sorted list of exported objects and errors) and
+*& prints the same list on screen.
+*&---------------------------------------------------------------------*
+FORM write_index.
+
+  DATA: lt_out  TYPE string_table,
+        lv_file TYPE string.
+
+  SORT gt_index.
+  APPEND |DDIC export - { sy-sysid }/{ sy-mandt } - { sy-uname } - | &&
+         |{ sy-datum DATE = ISO } { sy-uzeit TIME = ISO }| TO lt_out.
+  APPEND |Exported: { gv_ok }   Errors: { gv_err }| TO lt_out.
+  APPEND `` TO lt_out.
+  APPEND LINES OF gt_index TO lt_out.
+
+  lv_file = |{ p_dir }{ gv_sep }_INDEX.txt|.
+  cl_gui_frontend_services=>gui_download(
+    EXPORTING
+      filename = lv_file
+      filetype = 'ASC'
+      codepage = '4110'
+    CHANGING
+      data_tab = lt_out
+    EXCEPTIONS
+      OTHERS   = 1 ).
+
+  LOOP AT lt_out INTO DATA(lv_line).
+    WRITE / lv_line.
+  ENDLOOP.
+
+ENDFORM.
