@@ -1,0 +1,78 @@
+*----------------------------------------------------------------------*
+* Description : Screen-field visibility logic for the Admin selection
+*                screen (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_SSO_ADM
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Toggles the visibility of every mode-specific parameter block on the
+*  Admin selection screen (Save/Delete/Build Reference/Debug/Validation
+*  options) plus the same Excel destination fields as the base screen.
+*
+*  Used internally as a shared INCLUDE, called from AT SELECTION-SCREEN
+*  OUTPUT in Y0000CO_COGS_ADMIN.
+*
+*  Typical business use:
+*  Not run directly - always used as a shared INCLUDE.
+*
+*  Main Steps
+*  1. Loops over SCREEN, checking SCREEN-GROUP1.
+*  2. Groups X03/X04/X05/X06/X08 show/hide the Save/Delete/Build
+*     Reference/Debug/Validation parameter blocks based on the
+*     corresponding radio button (P_SAVE/P_DEL/P_REF/P_DBUG/P_VAL).
+*  3. Groups EXC/DIR replicate the same Excel-destination visibility logic
+*     as Y0000CO_COGS_SSO.
+*
+*  Important technical notes from development:
+*  - Add a new WHEN branch here whenever a new mode/MODIF ID group is
+*    added to Y0000CO_COGS_SCR_ADM, or the new block will always render
+*    hidden.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Include          Y0000CO_COGS_SSO_ADM
+*&---------------------------------------------------------------------*
+
+  LOOP AT SCREEN.
+
+    CASE screen-group1.
+
+      WHEN 'X03'.
+        screen-active = COND #( WHEN p_save = 'X' THEN 1 ELSE 0 ).
+
+      WHEN 'X04'.
+        screen-active = COND #( WHEN p_del = 'X' THEN 1 ELSE 0 ).
+
+      WHEN 'X05'.
+        screen-active = COND #( WHEN p_ref = 'X' THEN 1 ELSE 0 ).
+
+      WHEN 'X06'.
+        screen-active = COND #( WHEN p_dbug = 'X' THEN 1 ELSE 0 ).
+
+      WHEN 'X08'.
+        screen-active = COND #( WHEN p_val = 'X' THEN 1 ELSE 0 ).
+
+      WHEN 'EXC'.
+        screen-active = COND #( WHEN p_excel = 'X' THEN 1 ELSE 0 ).
+
+      WHEN 'DIR'.
+        screen-active = COND #( WHEN p_excel = 'X' AND p_serv = 'X' THEN 1 ELSE 0 ).
+
+
+    ENDCASE.
+
+    MODIFY SCREEN.
+
+  ENDLOOP.

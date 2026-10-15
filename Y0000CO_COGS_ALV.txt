@@ -1,0 +1,551 @@
+*----------------------------------------------------------------------*
+* Description : Field catalog, ALV grid display and Excel export shared
+*                by Y0000CO_COGS / Y0000CO_COGS_ADMIN (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_ALV
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Builds the field catalog (labels, decimals, reference tables) used
+*  to display or export the calculated landed-cost result, and
+*  implements the Excel generation/save routines (local download or
+*  application-server directory).
+*
+*  Used internally by Y0000CO_COGS and Y0000CO_COGS_ADMIN whenever they
+*  need to show or export GT_OUT.
+*
+*  Typical business use:
+*  Not run directly - always used as a shared INCLUDE.
+*
+*  Main Steps
+*  1. ADJUST_SALV_COLUMNS / BUILD_FIELD_CATALOG define column labels and
+*     decimal places for every output field.
+*  2. DISPLAY_DATA filters GT_OUT (item/period lines, hidden internal
+*     rows) and calls REUSE_ALV_GRID_DISPLAY_LVC.
+*  3. BUILD_EXCEL uses CL_SALV_TABLE to generate an in-memory XLSX
+*     (XSTRING).
+*  4. SAVE_EXCEL routes to SAVE_LOCAL (GUI download) or SAVE_SERVER (OPEN
+*     DATASET) depending on P_LOCAL/P_SERV.
+*
+*  Important technical notes from development:
+*  - P_LABEL, when checked, overwrites every column header with the raw
+*    technical field name - useful for debugging/field mapping, not for
+*    end-user output.
+*  - SAVE_SERVER writes to the directory in P_DIR; it first probes the
+*    directory with a throwaway test file before writing the real export.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Include Y0000CO_COGS_ALV
+*&---------------------------------------------------------------------*
+
+FORM adjust_salv_columns USING pr_salv TYPE REF TO cl_salv_table.
+
+  DATA: lo_cols TYPE REF TO cl_salv_columns_table,
+        lo_col  TYPE REF TO cl_salv_column_table.
+
+  lo_cols = pr_salv->get_columns( ).
+  lo_cols->set_optimize( abap_true ).
+
+  DEFINE set_col.
+    TRY.
+        lo_col ?= lo_cols->get_column( &1 ).
+        lo_col->set_short_text(  |{ &2 }| ).
+        lo_col->set_medium_text( |{ &2 }| ).
+        lo_col->set_long_text(   |{ &2 }| ).
+      CATCH cx_salv_not_found.
+    ENDTRY.
+  END-OF-DEFINITION.
+
+  DEFINE hide_col.
+    TRY.
+        lo_col ?= lo_cols->get_column( &1 ).
+        lo_col->set_visible( abap_false ).
+      CATCH cx_salv_not_found.
+    ENDTRY.
+  END-OF-DEFINITION.
+
+  set_col 'TYPE_REC'      'Type Rec'.
+  set_col 'TYPE'          'Type'.
+  set_col 'DATETIME'      'Date Time'.
+  set_col 'WERKS'         'Plant'.
+  set_col 'MATNR'         'NART'.
+  set_col 'MAKTX'         'NART Description'.
+  set_col 'FISCYEARPER'   'Period'.
+
+  set_col 'BLART'         'Doc Type'.
+  set_col 'DS_BLART'      'Doc Type Description'.
+  set_col 'KTOSL'         'Transaction'.
+  set_col 'BKLAS'         'Val. Class'.
+
+  set_col 'LIFNR'         'Supplier'.
+  set_col 'KUNNR'         'Customer'.
+
+  set_col 'LBKUM'         'Opening Stock'.
+  set_col 'MSL'           'Change in Qty'.
+  set_col 'TOT_QTTY'      'Total Stock'.
+
+  set_col 'AC_TOT'        'Total Stock Val'.
+  set_col 'PU_TOT'        'MAP Per UOM'.
+
+  set_col 'HPEINH'        'Per'.
+  set_col 'PRICE'         'MAP Per Price Unit'.
+
+  set_col 'HSL'           'Bal Tr Crcy'.
+  set_col 'HSL_PER'       'Trans. Price Per UOM'.
+  set_col 'RHCUR'         'Bal Currency'.
+
+  set_col 'WSL'           'Trans. Crcy'.
+  set_col 'RWCUR'         'TDoc Curr'.
+
+  set_col 'BELNR'         'Document Nr'.
+  set_col 'BUZEI'         'Item'.
+  set_col 'BUDAT'         'Posting Date'.
+
+  set_col 'AWITGRP'       'Ref. Doc. Group'.
+  set_col 'AWITEM'        'Ref. Doc. Item'.
+
+  set_col 'MLPTYP'        'Orig. Proc. Cat.'.
+  set_col 'MLCATEG'       'Mat. Upd. Cat.'.
+  hide_col 'MLCATEG'.
+
+  set_col 'INV_MOV_CATEG' 'Inv. Mov. Cat.'.
+  hide_col 'INV_MOV_CATEG'.
+
+  set_col 'GR'            'GR Val Trxn'.
+  set_col 'FR1'           'Freight Val Trxn'.
+  set_col 'FR3'           'Cust Val Trxn'.
+  set_col 'BSX'           'GR/IR Imp Val Trxn'.
+  set_col 'SER'           'VAS Val Trxn'.
+
+  set_col 'RKCUR'         'First Curr'.
+  set_col 'WRX_IC'        'GR Invoice Curr'.
+  set_col 'ICP'           'ICP Doc Curr'.
+  set_col 'FX'            'FX'.
+
+  set_col 'AC_WRX_IC'     'GR Inv Curr Acc'.
+
+  set_col 'PU_GR'         'GR per PU'.
+  set_col 'PU_FR1'        'Freight per PU'.
+  set_col 'PU_FR3'        'Cust per PU'.
+  set_col 'PU_BSX'        'GR/IR Imp FX PU'.
+  set_col 'PU_SER'        'SVAS PU'.
+  set_col 'PU_TOT_AC'     'Landed Cost PU'.
+
+  set_col 'UNIT_GR'       'GR per Unit'.
+  set_col 'UNIT_FR1'      'Freight per Unit'.
+  set_col 'UNIT_FR3'      'Cust per Unit'.
+  set_col 'UNIT_BSX'      'GR/IR Imp FX per unit'.
+  set_col 'UNIT_SER'      'VAS per unit'.
+  set_col 'UNIT_SUM'      'Landed Cost per unit'.
+
+  set_col 'AC_WRX'        'Acum GR'.
+  set_col 'AC_FR1'        'Acum FR1'.
+  set_col 'AC_FR3'        'Acum FR3'.
+  set_col 'AC_BSX'        'Acum BSX'.
+  set_col 'AC_SER'        'Acum SER'.
+
+  set_col 'VBEL2'         'Sales Document'.
+  set_col 'KUNNR_VBAK'    'Sold-to Party'.
+  set_col 'VKORG'         'Sales Organization'.
+  set_col 'VTWEG'         'Distribution Channel'.
+  set_col 'SPART'         'Division'.
+
+  set_col 'AWREF'         'Reference Doc'.
+  set_col 'BWART'         'Mov Type'.
+  set_col 'BWTEXT'        'Mov Type Description'.
+
+ENDFORM.
+
+FORM build_excel CHANGING cv_xstring TYPE xstring.
+
+  DATA lr_salv TYPE REF TO cl_salv_table.
+
+  cl_salv_table=>factory(
+    IMPORTING r_salv_table = lr_salv
+    CHANGING  t_table      = gt_out
+  ).
+
+  PERFORM adjust_salv_columns USING lr_salv.
+
+  TRY.
+      cv_xstring = lr_salv->to_xml( xml_type = if_salv_bs_xml=>c_type_xlsx ).
+    CATCH cx_salv_msg INTO DATA(lx_salv_msg).
+      MESSAGE lx_salv_msg->get_text( ) TYPE 'E'.
+  ENDTRY.
+
+ENDFORM.
+
+FORM build_field_catalog.
+
+  DATA: ls_fcat TYPE lvc_s_fcat.
+
+  CLEAR gt_fcat.
+
+  DEFINE add_fcat.
+    CLEAR gs_fcat.
+    gs_fcat-fieldname = &1.
+    gs_fcat-coltext   = &2.
+    APPEND gs_fcat TO gt_fcat.
+  END-OF-DEFINITION.
+
+  add_fcat: 'TYPE_REC'      'Type Rec'.
+  add_fcat: 'TYPE'      'Type'.
+
+
+  add_fcat: 'DATETIME'     'Date Time'.
+
+  add_fcat: 'WERKS'     'Plant'.
+
+  gs_fcat-fieldname = 'MATNR'.
+  gs_fcat-coltext   = 'NART'.
+  gs_fcat-ref_table = 'MARC'.
+  gs_fcat-ref_field = 'MATNR'.
+  APPEND gs_fcat TO gt_fcat.
+
+  add_fcat: 'MAKTX'       'NART Description'.
+*  add_fcat: 'POPER'       'Period'.
+*  add_fcat: 'GJAHR'       'Fiscal Year'.
+  add_fcat: 'FISCYEARPER' 'Period'.
+
+
+  add_fcat: 'BLART'    'Doc Type'.
+  add_fcat: 'DS_BLART' 'Doc Type Description'.
+
+  add_fcat: 'KTOSL'    'Transaction'.
+
+  add_fcat: 'BKLAS'    'Val. Class'.
+
+
+  add_fcat: 'LIFNR'    'Supplier'.
+  add_fcat: 'KUNNR'    'Customer'.
+
+
+  gs_fcat-fieldname   = 'LBKUM'.
+  gs_fcat-coltext     = 'Opening Stock'. "'Saldo Inicial - LBKUM'.
+  gs_fcat-decimals_o  = 0.   " <-- remove casas decimais
+  APPEND gs_fcat TO gt_fcat.
+
+  gs_fcat-fieldname   = 'MSL'.
+  gs_fcat-coltext     = 'Change in Qty'.
+  gs_fcat-decimals_o  = 0.   " <-- remove casas decimais
+  APPEND gs_fcat TO gt_fcat.
+
+
+  gs_fcat-fieldname   = 'TOT_QTTY'.
+  gs_fcat-coltext     = 'Total Stock'.
+  gs_fcat-decimals_o  = 0.   " <-- remove casas decimais
+  APPEND gs_fcat TO gt_fcat.
+
+  add_fcat: 'AC_TOT'   'Total Stock Val'.
+  add_fcat: 'PU_TOT'   'MAP Per UOM '.
+
+  add_fcat: 'HPEINH'   'Per'.
+  add_fcat: 'PRICE'    'MAP Per Price Unit'.
+
+  add_fcat: 'HSL_PER'  'Trans. Price Per UOM'.
+  add_fcat: 'HSL'      'Bal Tr Crcy'.
+
+  add_fcat: 'RHCUR'    'Bal Currency'.
+
+  add_fcat: 'WSL'      'Trans. Crcy'.
+  add_fcat: 'RWCUR'    'Doc Curr'.
+
+*  add_fcat: 'BELNR'    'Document Nr'.
+
+
+  gs_fcat-fieldname = 'BELNR'.
+  gs_fcat-coltext   = 'Document Nr'.
+  gs_fcat-ref_table = 'BKPF'.
+  gs_fcat-ref_field = 'BELNR'.
+  APPEND gs_fcat TO gt_fcat.
+
+
+  add_fcat: 'BUZEI'    'Item'.
+
+  add_fcat: 'BUDAT'    'Posting Date'.
+
+
+  " AWITGRP
+  CLEAR gs_fcat.
+  gs_fcat-fieldname = 'AWITGRP'.
+  gs_fcat-coltext   = 'Ref. Doc. Group'.
+*  gs_fcat-no_out    = 'X'.
+  APPEND gs_fcat TO gt_fcat.
+
+  " AWITEM
+  CLEAR gs_fcat.
+  gs_fcat-fieldname = 'AWITEM'.
+  gs_fcat-coltext   = 'Ref. Doc. Item'.
+*  gs_fcat-no_out    = 'X'.
+  APPEND gs_fcat TO gt_fcat.
+
+
+  " MLPTYP
+  CLEAR gs_fcat.
+  gs_fcat-fieldname = 'MLPTYP'.
+  gs_fcat-coltext   = 'Orig. Proc. Cat.'.
+*  gs_fcat-no_out    = 'X'.
+  APPEND gs_fcat TO gt_fcat.
+
+  " MLCATEG
+  CLEAR gs_fcat.
+  gs_fcat-fieldname = 'MLCATEG'.
+  gs_fcat-coltext   = 'Mat. Upd. Cat.'.
+  gs_fcat-no_out    = 'X'.
+  APPEND gs_fcat TO gt_fcat.
+
+  " INV_MOV_CATEG
+  CLEAR gs_fcat.
+  gs_fcat-fieldname = 'INV_MOV_CATEG'.
+  gs_fcat-coltext   = 'Inv. Mov. Cat.'.
+  gs_fcat-no_out    = 'X'.
+  APPEND gs_fcat TO gt_fcat.
+
+  CLEAR ls_fcat.
+
+
+  add_fcat: 'GR'       'GR Val Trxn'.
+  add_fcat: 'FR1'      'Freight Val Trxn'.
+  add_fcat: 'FR3'      'Cust Val Trxn'.
+  add_fcat: 'BSX'      'GR/IR Imp Val Trxn'.
+  add_fcat: 'SER'      'VAS Val Trxn'.
+
+  add_fcat: 'RKCUR'    'First Curr'.
+
+*  add_fcat: 'WRX_IC'   'GR Invoice Curr'.
+
+  gs_fcat-fieldname   = 'WRX_IC'.
+  gs_fcat-coltext     = 'GR Invoice Curr'.
+  gs_fcat-decimals_o  = 2.   " <-- define casas decimais
+  APPEND gs_fcat TO gt_fcat.
+
+
+  gs_fcat-fieldname   = 'ICP'.
+  gs_fcat-coltext     = 'ICP Doc Curr'.
+  gs_fcat-decimals_o  = 4.   " <-- remove casas decimais
+  APPEND gs_fcat TO gt_fcat.
+
+
+*  add_fcat: 'FX'       'FX'.
+
+  gs_fcat-fieldname   = 'FX'.
+  gs_fcat-coltext     = 'FX'.
+  gs_fcat-decimals_o  = 4.   " <-- remove casas decimais
+  APPEND gs_fcat TO gt_fcat.
+
+*  add_fcat: 'AC_WRX_IC' 'GR Inv Curr Acc'.
+  gs_fcat-fieldname   = 'AC_WRX_IC'.
+  gs_fcat-coltext     = 'GR Inv Curr Acc'.
+  gs_fcat-decimals_o  = 2.   " <-- define casas decimais
+  APPEND gs_fcat TO gt_fcat.
+
+
+  add_fcat: 'PU_GR'    'GR per PU'.
+  add_fcat: 'PU_FR1'   'Freight per PU'.
+  add_fcat: 'PU_FR3'   'Cust per PU'.
+  add_fcat: 'PU_BSX'   'GR/IR Imp FX PU'.
+  add_fcat: 'PU_SER'   'VAS PU'.
+  add_fcat: 'PU_TOT_AC' 'Landed Cost PU'.
+
+
+  add_fcat: 'UNIT_GR'  'GR per Unit'.
+  add_fcat: 'UNIT_FR1' 'Freight per Unit'.
+  add_fcat: 'UNIT_FR3' 'Cust per Unit'.
+  add_fcat: 'UNIT_BSX' 'GR/IR Imp FX per unit'.
+  add_fcat: 'UNIT_SER' 'VAS per unit'.
+  add_fcat: 'UNIT_SUM' 'Landed Cost per unit'.
+
+  gs_fcat-decimals_o = 0.   " <-- remove casas decimais
+
+
+*  add_fcat: 'AC_WRX'   'Acum GR'.
+  gs_fcat-fieldname   = 'AC_WRX'.
+  gs_fcat-coltext     = 'Acum GR'.
+  gs_fcat-decimals_o  = 2.   " <-- define casas decimais
+  APPEND gs_fcat TO gt_fcat.
+
+  add_fcat: 'AC_FR1'   'Acum FR1'.
+  add_fcat: 'AC_FR3'   'Acum FR3'.
+  add_fcat: 'AC_BSX'   'Acum BSX'.
+  add_fcat: 'AC_SER'   'Acum SER'.
+
+
+  add_fcat: 'VBEL2'        'Sales Document'.
+  add_fcat: 'KUNNR_VBAK'   'Sold-to Party'.
+  add_fcat: 'VKORG'        'Sales Organization'.
+  add_fcat: 'VTWEG'        'Distribution Channel'.
+  add_fcat: 'SPART'        'Division'.
+
+  add_fcat: 'AWREF'       'Reference Doc'.
+  add_fcat: 'BWART'       'Mov Type'.
+  add_fcat: 'BWTEXT'      'Mov Type Description'.
+
+
+IF p_label = abap_true.
+  LOOP AT gt_fcat ASSIGNING FIELD-SYMBOL(<ls_fcat>).
+    <ls_fcat>-coltext   = <ls_fcat>-fieldname.
+    <ls_fcat>-scrtext_l = <ls_fcat>-fieldname.
+    <ls_fcat>-scrtext_m = <ls_fcat>-fieldname.
+    <ls_fcat>-scrtext_s = <ls_fcat>-fieldname.
+  ENDLOOP.
+ENDIF.
+
+
+ENDFORM.
+
+FORM display_data .
+
+  DATA: lv_hide TYPE c LENGTH 1.
+
+  CLEAR:  gt_fcat[], gs_fcat.
+
+  gs_layout-zebra       = 'X'.
+  gs_layout-cwidth_opt  = 'X'.
+  gs_layout-info_fname  = 'LINE_COLOR'.
+
+  CLEAR: gt_fcat.
+  PERFORM build_field_catalog.
+
+  CLEAR gs_fcat.
+
+  DATA : it_eventexit TYPE slis_t_event_exit,
+         wa_eventexit TYPE slis_event_exit.
+
+
+  IF p_item IS INITIAL.
+    DELETE gt_out WHERE type = 'IT'.
+  ENDIF.
+
+  IF p_totp IS INITIAL.
+    DELETE gt_out WHERE type = 'PT'.
+  ENDIF.
+
+
+  SORT gt_out BY bukrs werks matnr fiscyearper timestamp type belnr buzei awitgrp awitem   .
+  SORT gt_bp  BY rbukrs timestamp belnr gjahr.
+
+  DELETE gt_out WHERE type_rec = 'X'.
+
+  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY_LVC'
+    EXPORTING
+      i_callback_program      = sy-repid
+      i_callback_user_command = 'User_COMMAND'
+      it_event_exit           = it_eventexit
+      is_layout_lvc           = gs_layout
+      it_fieldcat_lvc         = gt_fcat
+      i_default               = 'X'
+      i_save                  = 'A'
+      is_variant              = gs_variant
+    TABLES
+      t_outtab                = gt_out[].
+
+
+
+ENDFORM.
+FORM save_excel.
+
+  IF p_local = abap_true AND sy-batch = abap_false.
+    PERFORM save_local.
+  ELSE.
+    PERFORM save_server.
+  ENDIF.
+
+ENDFORM.
+
+FORM save_local.
+
+  DATA:
+    lv_path     TYPE string,
+    lv_filename TYPE string,
+    lv_fullpath TYPE string,
+    lt_bin      TYPE solix_tab.
+
+  " Converte XSTRING → BIN
+  CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
+    EXPORTING
+      buffer     = gv_xstring
+    TABLES
+      binary_tab = lt_bin.
+
+  cl_gui_frontend_services=>file_save_dialog(
+    EXPORTING
+      default_extension = 'xlsx'
+    CHANGING
+      filename          = lv_filename
+      path              = lv_path
+      fullpath          = lv_fullpath
+  ).
+
+  IF lv_fullpath IS INITIAL.
+    RETURN.
+  ENDIF.
+
+  cl_gui_frontend_services=>gui_download(
+    EXPORTING
+      filename     = lv_fullpath
+      filetype     = 'BIN'
+      bin_filesize = xstrlen( gv_xstring )   " <<< ESSENCIAL
+    CHANGING
+      data_tab     = lt_bin
+  ).
+
+ENDFORM.
+
+FORM save_server.
+
+  DATA: lv_fullpath TYPE string,
+        lv_testfile TYPE string.
+
+
+  IF p_dir IS INITIAL.
+    MESSAGE 'Server directory must be filled' TYPE 'E'.
+  ENDIF.
+
+  lv_testfile = |{ p_dir }/.__sap_dir_test__|.
+
+  OPEN DATASET lv_testfile
+    FOR OUTPUT IN BINARY MODE.
+
+  IF sy-subrc <> 0.
+
+    CLOSE DATASET lv_testfile.
+    DELETE DATASET lv_testfile.
+    MESSAGE 'Directory does not exist or no authorization to write' TYPE 'I'.
+    EXIT.
+
+  ENDIF.
+
+  gv_filename = |COGS_{ sy-datum }_{ sy-uzeit }.xlsx|.
+
+
+  lv_fullpath = p_dir.
+
+  CONCATENATE lv_fullpath gv_filename
+         INTO lv_fullpath
+         SEPARATED BY '/'.
+
+
+  OPEN DATASET lv_fullpath FOR OUTPUT IN BINARY MODE.
+  IF sy-subrc <> 0.
+    MESSAGE |Error creating server file: { lv_fullpath }| TYPE 'E'.
+  ENDIF.
+
+  TRANSFER gv_xstring TO lv_fullpath.
+  CLOSE DATASET lv_fullpath.
+
+  "5. Mensagem de sucesso (vai para o job log)
+  MESSAGE |File successfully generated: { lv_fullpath }| TYPE 'S'.
+
+ENDFORM.

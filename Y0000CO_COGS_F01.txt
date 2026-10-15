@@ -1,0 +1,5287 @@
+*----------------------------------------------------------------------*
+* Description : Core landed-cost calculation engine - extraction,
+*                classification, allocation and accumulation (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_F01
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Implements the central business logic shared by every program that
+*  calculates the landed cost: reads ACDOCA, classifies each material
+*  into V/L/I/X (TYPE_REC), determines the value source (GV_SOURCE) per
+*  BLART/KTOSL, applies the allocation percentage (rateio), and
+*  accumulates the result at item/period/cumulative level.
+*
+*  Used as a shared INCLUDE by Y0000CO_COGS, Y0000CO_COGS_ADMIN and
+*  (indirectly) every satellite program that triggers a calculation.
+*
+*  Typical business use:
+*  Not run directly - always used as a shared INCLUDE.
+*
+*  Main Steps
+*  1. CHECK_PARAM validates the selection screen (period range,
+*     BUKRS/WERKS).
+*  2. RETRIEVE_PERIOD_DATA determines the companies in scope and loops
+*     RETRIEVE_BUKRS_DATA per company.
+*  3. GET_DATA classifies ACDOCA records into TYPE_REC (V/L/I/X) and
+*     PROCESS_BLART_KTOSL dispatches to the right formula per document
+*     type/transaction.
+*  4. GET_RATEIO discovers or applies the allocation percentage (own
+*     document or Y0000CO_COGS_AVG fallback); CALC breaks the value down
+*     into GR/FR1/FR3/BSX/SER.
+*  5. FILL_OUT_ITEM / _PERIOD / _ACUM assemble GT_OUT at the three levels
+*     of granularity.
+*
+*  Important technical notes from development:
+*  - Only reads ACDOCA where RLDNR = '0L' (leading ledger).
+*  - BKLAS is not a real ACDOCA field - it is fetched in bulk via MBEW
+*    and applied onto GT_RESULT after GET_DATA, never joined row by row.
+*  - GC_GOLIVE_FLOOR = '2023012' marks the minimum period for the go-
+*    live/cutover rule.
+*  - Delta mode (GV_DELTA_MODE) applies carry-forward (APPLY_CARRYFORWARD
+*    / APPLY_CARRYFORWARD_NO_MOVEMENT) between periods; the non-delta
+*    path recalculates everything from scratch within the given period.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Include Y0000CO_COGS_F01
+*&---------------------------------------------------------------------*
+
+FORM add_avg.
+  DATA : lv_total TYPE ty_num,
+         lv_dif   TYPE ty_num,
+         lv_vl_gr TYPE ty_num.
+
+  CHECK gv_avg = 'X'.
+  CHECK gv_ck_change_per = 'X'.
+
+  IF gv_avg IS NOT INITIAL.
+
+    IF  gv_blart = 'WE' .
+
+
+      IF gv_mlptyp <> 'VL' AND gv_mlptyp <> 'BL' .
+        READ TABLE gt_avg WITH KEY werks = gv_werks matnr = gv_matnr TRANSPORTING NO FIELDS.
+
+        CHECK sy-subrc IS NOT INITIAL.
+
+        lv_vl_gr    = gv_vl_wrx    + gv_vl_bsv    + gv_vl_prd   .
+        lv_total = lv_vl_gr +  gv_vl_fr1  + gv_vl_fr3 + gv_vl_bsx + gv_vl_ser .
+
+        CLEAR gs_avg.
+
+        CHECK  lv_total IS NOT INITIAL.
+
+
+        gs_avg-type     = <fs_acdoca>-type_item.
+        gs_avg-type_rec = <fs_acdoca>-type_rec.
+        gs_avg-bukrs  = gv_bukrs.
+        gs_avg-werks  = gv_werks.
+        gs_avg-matnr  = gv_matnr.
+
+        lv_vl_gr    = gv_vl_wrx    + gv_vl_bsv    + gv_vl_prd   .
+
+        gs_avg-gr     = lv_vl_gr  / lv_total .
+        gs_avg-fr1    = gv_vl_fr1 / lv_total .
+        gs_avg-fr3    = gv_vl_fr3 / lv_total .
+        gs_avg-bsx    = gv_vl_bsx / lv_total .
+        gs_avg-ser    = gv_vl_ser / lv_total .
+
+        lv_dif  = 1 - gs_avg-gr - gs_avg-fr1 - gs_avg-fr3 - gs_avg-bsx - gs_avg-ser.
+
+        gs_avg-gr = gs_avg-gr + lv_dif.
+
+
+        APPEND gs_avg TO gt_avg.
+        gv_avg_ck = 'X'.
+
+        CHECK gv_avg_ck IS INITIAL.
+      ENDIF.
+
+    ENDIF.
+
+  ENDIF.
+ENDFORM.
+
+FORM adjust_balance_gr.
+  DATA : lv_total TYPE ty_num,
+         lv_dif   TYPE ty_num.
+
+
+  CHECK  gv_blart = 'WE' OR gv_blart = 'WN'.
+
+  lv_total = gv_vl_gr + gv_vl_fr1 + gv_vl_fr3 + gv_vl_bsx + gv_vl_ser.
+
+  lv_dif   = gv_vl_hsl - lv_total.
+
+  CHECK lv_dif IS NOT INITIAL.
+
+  gv_vl_gr      = gv_vl_gr      + lv_dif.
+
+
+ENDFORM.
+
+
+FORM append_carryforward_line USING p_type_rec TYPE y0000co_cogs-type_rec
+                                     p_bukrs    TYPE bukrs
+                                     p_werks    TYPE werks_d
+                                     p_matnr    TYPE matnr.
+
+  DATA(lv_found) = abap_false.
+  DATA: lv_cf_bklas TYPE bklas.
+
+  PERFORM load_opening_balance
+    USING    p_bukrs p_werks p_matnr s_period-low
+    CHANGING lv_found.
+
+  CHECK lv_found = abap_true.
+
+  APPEND INITIAL LINE TO gt_out ASSIGNING FIELD-SYMBOL(<fs_output>).
+
+  <fs_output>-type_rec    = p_type_rec.
+  <fs_output>-type        = 'PT'.
+  <fs_output>-bukrs       = p_bukrs.
+  <fs_output>-werks       = p_werks.
+  <fs_output>-matnr       = p_matnr.
+  <fs_output>-fiscyearper = s_period-low.
+  <fs_output>-ind_carry   = abap_true.
+
+  " NEW: records the BKLAS matching the material/plant in the
+  " carryforward line (PT generated from balance, with no document
+  " in the period - until now this field stayed blank in the
+  " Y0000CO_COGS table). Looks it up directly in MBEW using the
+  " received p_matnr/p_werks, instead of using GV_BKLAS, which may
+  " hold the value of another material processed earlier (a global
+  " shared with the ACDOCA loop in PROCESS_DATA).
+  CLEAR lv_cf_bklas.
+
+  SELECT SINGLE bklas
+    FROM mbew
+    INTO @lv_cf_bklas
+    WHERE matnr = @p_matnr
+      AND bwkey = @p_werks.
+
+  <fs_output>-bklas = lv_cf_bklas.
+
+  DATA: lv_synth_date TYPE sy-datum.
+
+  lv_synth_date = s_period-low(4) && s_period-low+5(2) && '01'.
+
+  CONVERT DATE lv_synth_date TIME '235900'
+    INTO TIME STAMP <fs_output>-timestamp TIME ZONE sy-zonlo.
+
+  <fs_output>-ac_wrx      = gv_acum_gr.
+  <fs_output>-ac_wrx_ic   = gv_acum_gr_ic.
+  <fs_output>-ac_fr1      = gv_acum_fr1.
+  <fs_output>-ac_fr3      = gv_acum_fr3.
+  <fs_output>-ac_bsx      = gv_acum_bsx.
+  <fs_output>-ac_ser      = gv_acum_ser.
+  <fs_output>-ac_tot      = gv_acum_tot.
+  <fs_output>-tot_qtty    = gv_qt_acum.
+
+  CLEAR: <fs_output>-gr, <fs_output>-fr1, <fs_output>-fr3,
+         <fs_output>-bsx, <fs_output>-ser, <fs_output>-msl,
+         <fs_output>-hsl, <fs_output>-wsl.
+
+  " also feeds gt_precision, otherwise Y0000CO_COGS_BAL never receives
+  " this period - the lookup for the next month still finds the
+  " correct value (it skips to the last real one), but leaves a gap
+  " in the period-by-period coverage of the balance table.
+  APPEND VALUE ty_precision(
+    bukrs          = p_bukrs
+    werks          = p_werks
+    matnr          = p_matnr
+    bklas          = gv_bklas
+    fiscyearper    = s_period-low
+    ac_wrx         = gv_acum_gr
+    ac_wrx_ic      = gv_acum_gr_ic
+    ac_fr1         = gv_acum_fr1
+    ac_fr3         = gv_acum_fr3
+    ac_bsx         = gv_acum_bsx
+    ac_ser         = gv_acum_ser
+    ac_tot         = gv_acum_tot
+    tot_qtty       = gv_qt_acum
+    qt_hpeinh      = gv_qt_hpeinh
+    percent_gr     = gv_percent_gr
+    percent_fr1    = gv_percent_fr1
+    percent_fr3    = gv_percent_fr3
+    percent_bsx    = gv_percent_bsx
+    percent_ser    = gv_percent_ser
+    vl_price       = gv_vl_price
+    vl_price_per   = gv_vl_price_per
+  ) TO gt_precision.
+
+ENDFORM.
+
+
+FORM apply_carryforward.
+
+  CHECK gv_delta_mode = abap_true.
+
+  " ---- Materials with a document in the period, but no line in
+  "      gt_out for some reason (original behavior, preserved) ----
+
+  LOOP AT gt_result ASSIGNING FIELD-SYMBOL(<fs_result>).
+
+    READ TABLE gt_out TRANSPORTING NO FIELDS
+      WITH KEY bukrs       = <fs_result>-bukrs
+               werks       = <fs_result>-werks
+               matnr       = <fs_result>-matnr
+               fiscyearper = s_period-low.
+
+    IF sy-subrc <> 0.
+      PERFORM append_carryforward_line
+        USING <fs_result>-type_rec <fs_result>-bukrs <fs_result>-werks <fs_result>-matnr.
+    ENDIF.
+
+  ENDLOOP.
+
+  " ---- Materials WITHOUT any document in the period - never appear
+  "      in gt_result, need an independent lookup via Y0000CO_COGS_BAL ----
+
+
+  IF gt_out[] IS INITIAL AND gv_user_mode = 'X'.
+    EXIT.
+  ENDIF.
+
+  PERFORM apply_carryforward_no_movement.
+
+ENDFORM.
+
+FORM apply_carryforward_no_movement.
+
+  TYPES: BEGIN OF ty_cf_matnr,
+           bukrs TYPE bukrs,
+           werks TYPE werks_d,
+           matnr TYPE matnr,
+         END OF ty_cf_matnr.
+
+  TYPES: BEGIN OF ty_bkl_mat,
+           werks TYPE werks_d,
+           matnr TYPE matnr,
+         END OF ty_bkl_mat.
+
+  DATA: lt_bal_matnr  TYPE STANDARD TABLE OF ty_cf_matnr,
+        lt_has_pt     TYPE STANDARD TABLE OF ty_cf_matnr,
+        lv_bkl_active TYPE abap_bool,
+        lt_bkl_mat    TYPE SORTED TABLE OF ty_bkl_mat
+                      WITH UNIQUE KEY werks matnr,
+        lt_bkl_mat_db TYPE STANDARD TABLE OF ty_bkl_mat.
+
+  " every material with ANY closing saved in a previous period, in
+  " this same company+plant. Uses s_bukrs/s_werks (always correct,
+  " set at the start of process_save_plant) instead of gv_bukrs/
+  " gv_werks, which are only correct once a document has been
+  " processed - a real risk in the scenario of a plant with no
+  " document at all.
+  SELECT DISTINCT bukrs, werks, matnr
+    FROM y0000co_cogs_bal
+    INTO CORRESPONDING FIELDS OF TABLE @lt_bal_matnr
+    WHERE bukrs       = @s_bukrs-low
+      AND werks       = @s_werks-low
+      AND fiscyearper < @s_period-low.
+
+  CHECK lt_bal_matnr[] IS NOT INITIAL.
+
+  " those that already have a closing saved in the current period - no need for carryforward
+  SELECT DISTINCT bukrs, werks, matnr
+    FROM y0000co_cogs
+    INTO CORRESPONDING FIELDS OF TABLE @lt_has_pt
+    WHERE bukrs       = @s_bukrs-low
+      AND werks       = @s_werks-low
+      AND fiscyearper = @s_period-low
+      AND type        = 'PT'.
+
+  SORT lt_has_pt BY bukrs werks matnr.
+
+  DATA(lt_result_sorted) = gt_result.
+  SORT lt_result_sorted BY bukrs werks matnr.
+
+  " ---------------------------------------------------------------
+  " An active Y0000CO_COGS_BKL requires checking BKLAS for 'I'
+  " materials before generating the carryforward. Without this fix,
+  " materials without an authorized BKLAS (and no document in this
+  " period - so no chance of becoming X through the VAS-child
+  " exception) kept being loaded as PT with type_rec='I', because the
+  " CLS is built with the BKL deliberately ignored (see STEP 0 of
+  " GET_DATA_REF) and this form read the type_rec straight from it,
+  " without re-applying the rule.
+  " ---------------------------------------------------------------
+
+  CLEAR lv_bkl_active.
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_bkl
+    INTO @lv_bkl_active.
+
+  IF sy-subrc <> 0.
+    lv_bkl_active = abap_false.
+  ENDIF.
+
+  IF lv_bkl_active = abap_true.
+
+    SELECT DISTINCT m~bwkey AS werks, m~matnr
+      FROM mbew AS m
+      INTO TABLE @lt_bkl_mat_db
+      FOR ALL ENTRIES IN @lt_bal_matnr
+      WHERE m~bwkey = @lt_bal_matnr-werks
+        AND m~matnr = @lt_bal_matnr-matnr
+        AND EXISTS (
+              SELECT * FROM y0000co_cogs_bkl AS b
+               WHERE b~bklas = m~bklas ).
+
+    lt_bkl_mat = lt_bkl_mat_db.
+
+  ENDIF.
+
+  LOOP AT lt_bal_matnr INTO DATA(ls_bal_matnr).
+
+    READ TABLE lt_has_pt TRANSPORTING NO FIELDS
+      WITH KEY bukrs = ls_bal_matnr-bukrs werks = ls_bal_matnr-werks matnr = ls_bal_matnr-matnr
+      BINARY SEARCH.
+
+    CHECK sy-subrc <> 0.
+
+    " must also not already be in gt_result (had movement, already handled above)
+    READ TABLE lt_result_sorted TRANSPORTING NO FIELDS
+      WITH KEY bukrs = ls_bal_matnr-bukrs werks = ls_bal_matnr-werks matnr = ls_bal_matnr-matnr
+      BINARY SEARCH.
+
+    CHECK sy-subrc <> 0.
+
+    " finds the correct TYPE_REC via _CLS - the same source that
+    " reclassify_from_reference uses. If there is no saved
+    " classification, assumes 'I' as a conservative fallback (should
+    " not happen if Build Reference Data has already run for this
+    " material before).
+    DATA(lv_type_rec) = 'I'.
+
+    SELECT SINGLE type_rec
+      FROM y0000co_cogs_cls
+      INTO @lv_type_rec
+      WHERE bukrs = @ls_bal_matnr-bukrs
+        AND werks = @ls_bal_matnr-werks
+        AND matnr = @ls_bal_matnr-matnr.
+
+    IF sy-subrc <> 0.
+      lv_type_rec = 'I'.
+    ENDIF.
+
+    " re-applies BKLAS only to rows the CLS marked as 'I' - V/L are
+    " never affected by BKLAS, this rule is exclusive to I/X
+    IF lv_type_rec = 'I' AND lv_bkl_active = abap_true.
+
+      READ TABLE lt_bkl_mat TRANSPORTING NO FIELDS
+        WITH KEY werks = ls_bal_matnr-werks
+                 matnr = ls_bal_matnr-matnr.
+
+      IF sy-subrc <> 0.
+
+        " BKLAS not authorized. With no document in this period, there
+        " is no way for this material to be a "VAS child" now - so
+        " there is no possible exception to become X. It is loaded
+        " neither as I nor as X: skipped entirely, does not pollute
+        " the table.
+        CONTINUE.
+
+      ENDIF.
+
+    ENDIF.
+
+    PERFORM append_carryforward_line
+      USING lv_type_rec ls_bal_matnr-bukrs ls_bal_matnr-werks ls_bal_matnr-matnr.
+
+  ENDLOOP.
+
+ENDFORM.
+
+FORM basic_check.
+
+  IF gv_ok = 'X'.
+    gs_out_aux  = gs_out.
+    CLEAR gv_ok.
+  ENDIF.
+
+  CLEAR : gv_item,  gv_tot.
+
+
+  IF gv_timestamp IS INITIAL.
+    gv_timestamp = <fs_acdoca>-timestamp.
+    PERFORM convert_timestamp.
+  ENDIF.
+
+  IF gv_year IS INITIAL.
+    gv_year  = <fs_acdoca>-fiscyearper.
+    PERFORM set_variables_acdoca.
+  ENDIF.
+
+  IF gv_werks IS INITIAL.
+    gv_werks  = <fs_acdoca>-werks.
+  ENDIF.
+
+  IF gv_matnr IS INITIAL.
+    gv_matnr  = <fs_acdoca>-matnr.
+  ENDIF.
+
+
+
+  IF gv_maktx IS INITIAL.
+    READ TABLE gt_makt_hash ASSIGNING FIELD-SYMBOL(<fs_makt>)
+         WITH TABLE KEY matnr = <fs_acdoca>-matnr.
+    IF sy-subrc = 0.
+      gv_maktx = <fs_makt>-maktx.
+    ENDIF.
+  ENDIF.
+
+  IF gv_awitem IS INITIAL.
+    gv_awitem   = <fs_acdoca>-awitem.
+  ENDIF.
+
+
+  IF gv_awitgrp IS INITIAL.
+    gv_awitgrp  = <fs_acdoca>-awitgrp.
+  ENDIF.
+
+
+  IF gv_bukrs IS INITIAL.
+    gv_bukrs         = <fs_acdoca>-rbukrs.
+  ENDIF.
+
+  IF gv_rhcur IS INITIAL.
+    gv_rhcur         = <fs_acdoca>-rhcur.
+  ENDIF.
+
+
+  IF gv_rwcur IS INITIAL.
+    gv_rwcur         = <fs_acdoca>-rwcur.
+  ENDIF.
+
+  IF gv_mlptyp IS INITIAL.
+    gv_mlptyp        = <fs_acdoca>-mlptyp.
+  ENDIF.
+
+  IF gv_mlcateg IS INITIAL.
+    gv_mlcateg       = <fs_acdoca>-mlcateg.
+  ENDIF.
+
+  IF gv_inv_mov_categ IS INITIAL.
+    gv_inv_mov_categ = <fs_acdoca>-inv_mov_categ.
+  ENDIF.
+
+  IF gv_doc IS INITIAL.
+    gv_doc   = gs_out-belnr  .
+  ENDIF.
+
+  IF gv_hpeinh IS INITIAL.
+    gv_hpeinh = <fs_acdoca>-hpeinh.
+  ENDIF.
+
+  gv_matnr = <fs_acdoca>-matnr.
+
+
+  IF gv_qt_hpeinh IS INITIAL.
+    gv_qt_hpeinh = <fs_acdoca>-hpeinh.
+  ENDIF.
+
+  IF gv_qt_hpeinh = 0 AND <fs_acdoca>-hpeinh <> 0 .
+    gv_qt_hpeinh = <fs_acdoca>-hpeinh.
+  ENDIF.
+
+
+  IF gv_budat IS INITIAL.
+    gv_budat = <fs_acdoca>-budat.
+  ENDIF.
+
+  IF gv_bp IS INITIAL.
+*
+*D  Customers - KUNNR
+*K  Suppliers - LIFNR
+
+    IF gv_kunnr IS INITIAL AND <fs_acdoca>-kunnr IS NOT INITIAL.
+      gv_kunnr = <fs_acdoca>-kunnr.
+      gv_lifnr = ''.
+      gv_bp    = 'X'.
+    ENDIF.
+
+    IF gv_lifnr IS INITIAL AND <fs_acdoca>-lifnr IS NOT INITIAL.
+      gv_lifnr = <fs_acdoca>-lifnr.
+      gv_kunnr = ''.
+      gv_bp    = 'X'.
+    ENDIF.
+
+
+
+  ENDIF.
+
+
+ENDFORM.
+
+
+FORM calc.
+
+  DATA : lv_vl_liq TYPE ty_num,
+         lv_vl_pu  TYPE ty_num,
+         lv_vl_per TYPE ty_num,
+         lv_qt_bef TYPE acdoca-msl.
+
+  DATA : lv_total TYPE ty_num,
+         lv_dif   TYPE ty_num.
+
+  CHECK gv_ck_change_item = 'X'.
+
+  PERFORM log_debug_point USING 'calc: entrada'.
+
+  DATA: lv_vas_no_children TYPE abap_bool.
+
+
+  IF gv_type_rec = 'V' AND ( gv_blart = 'WE' OR gv_blart = 'WN' ) AND gv_source <> ''.
+
+    PERFORM check_vas_no_children
+      USING    gv_bukrs gv_belnr gv_gjahr
+               gv_awitgrp gv_matnr
+      CHANGING lv_vas_no_children.
+
+    IF lv_vas_no_children = abap_true.
+      gv_source = 'V'.
+    ENDIF.
+
+  ENDIF.
+
+  IF gv_source = 'X'.
+
+    gv_vl_gr    = gv_vl_wrx    + gv_vl_bsv    + gv_vl_prd   .
+    gv_vl_gr_ic = gv_vl_wrx_ic + gv_vl_bsv_ic + gv_vl_prd_ic.
+
+    PERFORM adjust_balance_gr.
+    PERFORM update_percent.
+    PERFORM get_gr_ic_rate.
+
+
+  ELSEIF  gv_source = 'L'.
+
+
+    gv_vl_gr    = gv_vl_hsl - gv_vl_ser   - gv_vl_fr1 - gv_vl_fr3 - gv_vl_bsx   .
+    gv_vl_gr_ic = gv_vl_wsl - gv_vl_ser_ic .
+
+    PERFORM log_debug_point USING 'calc: apos setar gv_vl_gr_ic (source=L)'.
+
+    PERFORM get_gr_ic_rate.
+
+  ELSEIF  gv_source = 'V'.
+
+    IF gv_blart = 'WE' OR gv_blart = 'WN'.
+
+      lv_total = gv_vl_gr + gv_vl_fr1 + gv_vl_fr3 + gv_vl_bsx + gv_vl_ser.
+      lv_dif   = gv_vl_hsl - lv_total.
+
+      IF lv_dif <> 0 .  "18.08  VAS sem filhos
+        gv_vl_gr    = gv_vl_hsl - gv_vl_ser   - gv_vl_fr1   - gv_vl_fr3   - gv_vl_bsx   .
+
+
+        IF lv_vas_no_children IS INITIAL.
+          PERFORM calc_percent_new.
+        ELSE.
+          PERFORM calc_percent_vas_no_child.
+        ENDIF.
+
+        lv_vl_liq     = gv_vl_hsl   .
+        gv_vl_gr      = lv_vl_liq   * gv_percent_gr  .
+        gv_vl_fr1     = lv_vl_liq   * gv_percent_fr1 .
+        gv_vl_fr3     = lv_vl_liq   * gv_percent_fr3 .
+        gv_vl_bsx     = lv_vl_liq   * gv_percent_bsx .
+        gv_vl_ser     = lv_vl_liq   * gv_percent_ser .
+
+        gv_vl_gr_ic   = gv_vl_gr  .
+
+      ENDIF.
+
+
+      IF gv_vl_gr IS NOT INITIAL AND gv_vl_gr_ic IS INITIAL.
+
+        gv_vl_gr_ic   = gv_vl_gr  .
+
+        gv_vl_wrx     = gv_vl_gr  .
+        gv_vl_wrx_ic  = gv_vl_gr  .
+
+      ENDIF.
+
+    ENDIF.
+
+  ELSE. " Sugere que precisamos calcular os valores para as colunas GR, FR1, FR3, BSV e SER
+
+    PERFORM calc_percent_new.
+
+    lv_vl_liq     = gv_vl_hsl   .
+    gv_vl_gr      = lv_vl_liq   * gv_percent_gr  .
+    gv_vl_fr1     = lv_vl_liq   * gv_percent_fr1 .
+    gv_vl_fr3     = lv_vl_liq   * gv_percent_fr3 .
+    gv_vl_bsx     = lv_vl_liq   * gv_percent_bsx .
+    gv_vl_ser     = lv_vl_liq   * gv_percent_ser .
+
+    gv_vl_gr_ic   = gv_vl_gr  .
+
+    PERFORM calc_GR_IC_RATE.
+
+  ENDIF.
+
+
+
+*  Acumula Valores basicos
+  gv_per_gr     = gv_per_gr     + gv_vl_gr    .
+  gv_acum_gr    = gv_acum_gr    + gv_vl_gr    .
+
+  gv_per_gr_ic  = gv_per_gr_ic  + gv_vl_gr_ic .
+  gv_acum_gr_ic = gv_acum_gr_ic + gv_vl_gr_ic .
+
+  gv_per_fr1    = gv_per_fr1    + gv_vl_fr1   .
+  gv_acum_fr1   = gv_acum_fr1   + gv_vl_fr1   .
+
+  gv_per_fr3    = gv_per_fr3    + gv_vl_fr3   .
+  gv_acum_fr3   = gv_acum_fr3   + gv_vl_fr3   .
+
+  gv_per_bsx    = gv_per_bsx    + gv_vl_bsx   .
+  gv_acum_bsx   = gv_acum_bsx   + gv_vl_bsx   .
+
+  gv_per_ser    = gv_per_ser    + gv_vl_ser   .
+  gv_acum_ser   = gv_acum_ser   + gv_vl_ser   .
+
+  gv_acum_tot   = gv_acum_gr    +
+                  gv_acum_fr1   +
+                  gv_acum_fr3   +
+                  gv_acum_bsx   +
+                  gv_acum_ser   .
+
+  PERFORM check_dif.
+
+*     Data to be used for printing when empty
+  IF gv_vl_per_gr = 0.
+    gv_vl_pu_gr   = gs_out_item-pu_gr .
+  ENDIF.
+
+  IF gv_vl_per_fr1 = 0.
+    gv_vl_pu_fr1 = gs_out_item-pu_fr1.
+  ENDIF.
+
+  IF gv_vl_per_fr3 = 0.
+    gv_vl_pu_fr3 = gs_out_item-pu_fr3.
+  ENDIF.
+
+  IF gv_vl_per_bsx = 0.
+    gv_vl_pu_bsx = gs_out_item-pu_bsx.
+  ENDIF.
+
+  IF gv_vl_per_ser = 0.
+    gv_vl_pu_ser = gs_out_item-pu_ser.
+  ENDIF.
+
+* Ajusta saldo de estoque e saldo de valores
+  gv_qt_per     = gv_qt_per     + gv_qt_msl.
+  gv_qt_acum    = gv_qt_acum    + gv_qt_msl.
+
+* Calcula os valores
+  IF gv_qt_acum IS NOT INITIAL.
+    gv_vl_un_icp = gv_acum_gr_ic / gv_qt_acum .
+  ENDIF.
+
+  IF gv_acum_gr_ic IS NOT INITIAL.
+    gv_vl_fx     = gv_acum_gr / gv_acum_gr_ic .
+  ENDIF.
+
+
+  IF gv_qt_msl IS NOT INITIAL.
+    gv_vl_hsl_per = gv_vl_hsl / gv_qt_msl.
+  ELSE.
+    gv_vl_hsl_per = 0.
+  ENDIF.
+
+  IF gv_qt_acum IS NOT INITIAL.
+    gv_vl_price_per = gv_acum_tot     / gv_qt_acum.
+  ELSE.
+    CLEAR gv_vl_price_per.
+  ENDIF.
+
+  gv_vl_price     = gv_vl_price_per * gv_qt_hpeinh.
+
+
+  IF gv_qt_rmsl <> 0.
+    gv_vl_per_gr    = gv_vl_gr  / gv_qt_rmsl.
+    gv_vl_per_fr1   = gv_vl_fr1 / gv_qt_rmsl.
+    gv_vl_per_fr3   = gv_vl_fr3 / gv_qt_rmsl.
+    gv_vl_per_bsx   = gv_vl_bsx / gv_qt_rmsl.
+    gv_vl_per_ser   = gv_vl_ser / gv_qt_rmsl.
+
+    gv_vl_per_sum   =  gv_vl_per_gr  + gv_vl_per_fr1 + gv_vl_per_fr3 + gv_vl_per_bsx + gv_vl_per_ser.
+
+    gv_vl_pu_gr     = gv_vl_per_gr  *   gv_qt_hpeinh.
+    gv_vl_pu_fr1    = gv_vl_per_fr1 *   gv_qt_hpeinh.
+    gv_vl_pu_fr3    = gv_vl_per_fr3 *   gv_qt_hpeinh.
+    gv_vl_pu_bsx    = gv_vl_per_bsx *   gv_qt_hpeinh.
+    gv_vl_pu_ser    = gv_vl_per_ser *   gv_qt_hpeinh.
+
+    gv_vl_pu_tot    = gv_vl_pu_gr   +  gv_vl_pu_fr1 + gv_vl_pu_fr3 + gv_vl_pu_bsx + gv_vl_pu_ser.
+
+  ENDIF.
+
+  IF gv_qt_acum <> 0 .
+    gv_vl_pu_tot  = gv_acum_tot / gv_qt_acum .
+  ENDIF.
+
+
+
+
+ENDFORM.
+
+FORM calc_GR_IC_RATE.
+  DATA : lv_value      TYPE ty_num,
+         lv_rate       TYPE ukurs,
+         lv_factor_f   TYPE ffact,
+         lv_factor_t   TYPE ffact,
+         lv_rate_final TYPE decfloat16.
+
+  IF gv_year = '2023012'.
+
+    IF gv_rwcur  <> gv_1stcur.
+
+      CALL FUNCTION 'READ_EXCHANGE_RATE'
+        EXPORTING
+          date             = '20231231'
+          foreign_currency = gv_1stcur
+          local_currency   = gv_rwcur
+          type_of_rate     = 'M'
+        IMPORTING
+          exchange_rate    = lv_rate
+          foreign_factor   = lv_factor_f
+          local_factor     = lv_factor_t
+        EXCEPTIONS
+          no_rate_found    = 1
+          no_factors_found = 2
+          overflow         = 3
+          zero_rate        = 4
+          OTHERS           = 5.
+
+
+      IF lv_rate IS NOT INITIAL.
+
+        lv_rate_final = lv_rate-kname * ( lv_factor_f / lv_factor_t ) .
+
+        IF lv_rate_final < 0.
+          lv_rate_final = lv_rate_final * -1.
+          gv_vl_gr_ic = gv_vl_gr_ic * lv_rate_final.
+        ELSE.
+          gv_vl_gr_ic = gv_vl_gr_ic / lv_rate_final.
+        ENDIF.
+
+      ENDIF.
+
+
+    ENDIF.
+
+  ELSE.
+
+
+    IF gv_acum_gr_ic IS NOT INITIAL AND gv_acum_gr_ic > ( 1 / 10000 ).
+
+      lv_value = gv_acum_gr / gv_acum_gr_ic.
+
+      IF lv_value IS NOT INITIAL AND lv_value > ( 1 / 10000 ).
+        gv_vl_gr_ic   = gv_vl_gr / ( gv_acum_gr / gv_acum_gr_ic ) .
+      ENDIF.
+
+    ENDIF.
+
+
+  ENDIF.
+
+
+ENDFORM.
+
+FORM calc_percent.
+
+  IF gv_acum_tot IS NOT INITIAL AND
+     gv_acum_tot > ( 1 / 10000 ).
+
+    gv_percent_gr   = ( gv_acum_gr  / gv_acum_tot ) .
+    gv_percent_fr1  = ( gv_acum_fr1 / gv_acum_tot ) .
+    gv_percent_fr3  = ( gv_acum_fr3 / gv_acum_tot ) .
+    gv_percent_bsx  = ( gv_acum_bsx / gv_acum_tot ) .
+    gv_percent_ser  = ( gv_acum_ser / gv_acum_tot ) .
+
+  ENDIF.
+
+  DATA(lv_total) = gv_percent_gr + gv_percent_fr1 + gv_percent_fr3 + gv_percent_bsx + gv_percent_ser.
+
+  IF lv_total = 0.
+
+    READ TABLE gt_avg WITH KEY werks = gv_werks matnr = gv_matnr INTO gs_avg.
+
+    IF sy-subrc = 0.
+
+      gv_percent_gr  = gs_avg-gr.
+      gv_percent_fr1 = gs_avg-fr1.
+      gv_percent_fr3 = gs_avg-fr3.
+      gv_percent_bsx = gs_avg-bsx.
+      gv_percent_ser = gs_avg-ser.
+
+    ELSE.
+
+      gv_percent_gr = 1.
+
+    ENDIF.
+
+  ENDIF.
+
+ENDFORM.
+
+FORM calc_percent_new.
+
+  DATA : lv_dif        TYPE ty_num,
+         lv_rate       TYPE ukurs,
+         lv_factor_f   TYPE ffact,
+         lv_factor_t   TYPE ffact,
+         lv_rate_final TYPE decfloat16.
+
+  CLEAR : gv_percent_gr, gv_percent_fr1, gv_percent_fr3, gv_percent_bsx, gv_percent_ser.
+
+  IF gv_year = '2023012'.
+
+    READ TABLE gt_avg WITH KEY werks = gv_werks matnr = gv_matnr INTO gs_avg.
+
+    IF sy-subrc IS INITIAL.
+
+      gv_percent_gr    = gs_avg-gr .
+      gv_percent_fr1   = gs_avg-fr1.
+      gv_percent_fr3   = gs_avg-fr3.
+      gv_percent_bsx   = gs_avg-bsx.
+      gv_percent_ser   = gs_avg-ser.
+
+    ENDIF.
+
+  ELSE.
+
+
+
+    IF gv_acum_tot IS NOT INITIAL AND gv_acum_tot > ( 1 / 10000 ).
+
+      gv_percent_gr   = ( gv_acum_gr  / gv_acum_tot ) .
+      gv_percent_fr1  = ( gv_acum_fr1 / gv_acum_tot ) .
+      gv_percent_fr3  = ( gv_acum_fr3 / gv_acum_tot ) .
+      gv_percent_bsx  = ( gv_acum_bsx / gv_acum_tot ) .
+      gv_percent_ser  = ( gv_acum_ser / gv_acum_tot ) .
+
+    ENDIF.
+
+
+    IF gv_percent_gr < 0  OR gv_percent_fr1 < 0 OR gv_percent_fr3 < 0 OR gv_percent_bsx < 0 OR gv_percent_ser < 0 .
+      DATA gv_acum_base TYPE decfloat34.
+
+      gv_acum_base =
+          abs( gv_acum_gr )
+        + abs( gv_acum_fr1 )
+        + abs( gv_acum_fr3 )
+        + abs( gv_acum_bsx )
+        + abs( gv_acum_ser ).
+
+      IF gv_acum_base > ( 1 / 10000 ).
+
+        gv_percent_gr  = abs( gv_acum_gr  / gv_acum_base ).
+        gv_percent_fr1 = abs( gv_acum_fr1 / gv_acum_base ).
+        gv_percent_fr3 = abs( gv_acum_fr3 / gv_acum_base ).
+        gv_percent_bsx = abs( gv_acum_bsx / gv_acum_base ).
+        gv_percent_ser = abs( gv_acum_ser / gv_acum_base ).
+
+      ELSE.
+
+        CLEAR:
+          gv_percent_gr,
+          gv_percent_fr1,
+          gv_percent_fr3,
+          gv_percent_bsx,
+          gv_percent_ser.
+
+      ENDIF.
+    ENDIF.
+
+  ENDIF.
+
+
+  DATA(lv_total)    = gv_percent_gr + gv_percent_fr1 + gv_percent_fr3 + gv_percent_bsx + gv_percent_ser.
+
+  IF lv_total = 0 .
+    gv_percent_gr   = 1.
+  ENDIF.
+
+ENDFORM.
+
+FORM calc_percent_vas_no_child.
+
+  DATA : lv_dif        TYPE ty_num,
+         lv_rate       TYPE ukurs,
+         lv_factor_f   TYPE ffact,
+         lv_factor_t   TYPE ffact,
+         lv_rate_final TYPE decfloat16,
+         lv_tot        TYPE ty_num.
+
+  CLEAR : gv_percent_gr, gv_percent_fr1, gv_percent_fr3, gv_percent_bsx, gv_percent_ser.
+
+  IF gv_year = '2023012'.
+
+    READ TABLE gt_avg WITH KEY werks = gv_werks matnr = gv_matnr INTO gs_avg.
+
+    IF sy-subrc IS INITIAL.
+
+      gv_percent_gr    = gs_avg-gr .
+      gv_percent_fr1   = gs_avg-fr1.
+      gv_percent_fr3   = gs_avg-fr3.
+      gv_percent_bsx   = gs_avg-bsx.
+      gv_percent_ser   = gs_avg-ser.
+
+    ENDIF.
+
+  ELSE.
+
+    lv_tot = gv_vl_gr + gv_vl_fr1 + gv_vl_fr3 + gv_vl_bsx  + gv_vl_ser.
+
+    IF lv_tot IS NOT INITIAL.
+      gv_percent_gr   = ( gv_vl_gr  / lv_tot ) .
+      gv_percent_fr1  = ( gv_vl_fr1 / lv_tot ) .
+      gv_percent_fr3  = ( gv_vl_fr3 / lv_tot ) .
+      gv_percent_bsx  = ( gv_vl_bsx / lv_tot ) .
+      gv_percent_ser  = ( gv_vl_ser / lv_tot ) .
+    ENDIF.
+
+  ENDIF.
+
+  DATA(lv_total)    = gv_percent_gr + gv_percent_fr1 + gv_percent_fr3 + gv_percent_bsx + gv_percent_ser.
+
+  IF lv_total = 0 .
+    gv_percent_gr   = 1.
+  ENDIF.
+
+ENDFORM.
+
+FORM check_authority.
+  CONSTANTS bukrs_dummy LIKE bkpf-bukrs VALUE '****'.
+
+  DATA: lv_bukrs TYPE t001-bukrs,
+        lv_actvt TYPE tact-actvt.
+
+  SELECT bukrs
+    INTO @lv_bukrs
+    FROM t001
+   WHERE bukrs  IN @s_bukrs.
+
+    lv_actvt = '03'.
+
+    IF lv_bukrs IS INITIAL.
+      lv_bukrs = bukrs_dummy.
+    ENDIF.
+
+*   Authorization Check for Company Code
+    AUTHORITY-CHECK OBJECT 'F_BKPF_BUK'
+      ID 'ACTVT' FIELD lv_actvt
+      ID 'BUKRS' FIELD lv_bukrs.
+
+    IF sy-subrc NE 0.
+      MESSAGE e460(f5) WITH lv_bukrs.
+    ENDIF.
+
+
+  ENDSELECT.
+
+ENDFORM.
+
+FORM check_dif.
+
+  DATA : lv_total TYPE ty_num,
+         lv_dif   TYPE ty_num.
+
+
+  CHECK  gv_blart = 'WE' OR gv_blart = 'WN'.
+
+  lv_total = gv_vl_gr + gv_vl_fr1 + gv_vl_fr3 + gv_vl_bsx + gv_vl_ser.
+
+  lv_dif   = gv_vl_hsl - lv_total.
+
+
+  CHECK lv_dif IS NOT INITIAL.
+
+  gv_vl_gr      = gv_vl_gr      + lv_dif.
+  gv_per_gr     = gv_per_gr     + lv_dif.
+  gv_acum_gr    = gv_acum_gr    + lv_dif.
+  gv_acum_tot   = gv_acum_tot   + lv_dif.
+
+  PERFORM log_debug_point USING 'check_dif: apos ajuste'.
+
+  CHECK gv_qt_mov IS NOT INITIAL.
+
+  lv_dif        = lv_dif        / gv_qt_mov.
+
+  gv_vl_per_gr  = gv_vl_per_gr  + lv_dif.
+  gv_vl_per_sum = gv_vl_per_sum + lv_dif.
+
+  lv_dif        = lv_dif        * gv_hpeinh.
+
+  gv_vl_pu_gr   = gv_vl_pu_gr   + lv_dif.
+  gv_vl_pu_tot  = gv_vl_pu_tot  + lv_dif.
+
+
+ENDFORM.
+
+FORM check_item_change.
+
+  IF gv_doc <> gs_out-belnr OR gv_awitem <> <fs_acdoca>-awitem AND gv_item IS INITIAL.
+    gv_ck_change_item   = 'X'.
+
+    IF gv_blart <> 'WA' AND
+       gv_blart <> 'WL'.
+      CLEAR : gv_ck_wl.
+    ENDIF.
+  ENDIF.
+
+  IF gv_fiscyearper <> <fs_acdoca>-fiscyearper.
+    gv_ck_change_per = 'X'.
+  ENDIF.
+
+ENDFORM.
+
+
+FORM check_param.
+
+
+  IF lines( s_period ) > 1.
+    MESSAGE e398(00) WITH 'Enter only a Period/Year date range'.
+  ENDIF.
+
+  IF lines( s_period ) = 0.
+    MESSAGE e398(00) WITH 'Enter at least a Period/Year date range'.
+  ENDIF.
+
+  IF p_excel = abap_true.
+
+    " Mandatory validation for background execution
+    IF sy-batch = abap_true AND p_dir IS INITIAL.
+      MESSAGE 'Server directory/file must be informed for background execution.' TYPE 'I'.
+      EXIT.
+    ELSEIF sy-batch = abap_false AND p_dir IS INITIAL AND p_serv IS NOT INITIAL.
+      MESSAGE 'Server directory/file must be informed execution.' TYPE 'I'.
+      EXIT.
+    ENDIF.
+
+  ENDIF.
+
+  IF s_period[ 1 ]-low IS NOT INITIAL AND s_period[ 1 ]-high IS INITIAL.
+    s_period[ 1 ]-high = s_period[ 1 ]-low.
+    s_period[ 1 ]-sign = 'I'.
+    s_period[ 1 ]-option = 'BT'.
+  ENDIF.
+
+
+  IF s_bukrs[] IS INITIAL AND s_werks[] IS INITIAL.
+    MESSAGE 'Fill in at least BUKRS or WERKS' TYPE 'E'.
+  ENDIF.
+
+
+
+ENDFORM.
+
+
+FORM check_vas_no_children
+  USING    p_bukrs  TYPE bukrs
+           p_belnr  TYPE acdoca-belnr
+           p_gjahr  TYPE acdoca-gjahr
+           p_awitgrp TYPE acdoca-awitgrp
+           p_matnr  TYPE matnr
+  CHANGING pv_no_children TYPE abap_bool.
+
+  CLEAR pv_no_children.
+
+  DATA: lv_child_count TYPE i.
+
+  " counts how many DIFFERENT materials appear in the same document,
+  " same item group (awitgrp) - if only the VAS itself exists
+  " (count = 0), it has no children
+  SELECT COUNT( DISTINCT matnr )
+    FROM acdoca
+    WHERE rldnr   = '0L'
+      AND rbukrs  = @p_bukrs
+      AND belnr   = @p_belnr
+      AND gjahr   = @p_gjahr
+      AND awitgrp = @p_awitgrp
+      AND matnr  <> @p_matnr
+    INTO @lv_child_count.
+
+  IF lv_child_count = 0.
+    pv_no_children = abap_true.
+  ENDIF.
+
+ENDFORM.
+
+FORM clear_var_accumulated.
+  CLEAR: gv_acum_gr     , gv_acum_fr1       , gv_acum_fr3 , gv_acum_bsx,
+         gv_acum_ser    , gv_acum_tot       , gv_qt_acum  , gv_vl_price,
+         gv_vl_price_per, gv_ck_change_item , gv_ck_wl    , gv_qt_ini_per,
+         gv_acum_gr_ic  .
+
+  CLEAR: gv_vl_pu_gr    , gv_vl_pu_fr1      , gv_vl_pu_fr3, gv_vl_pu_bsx,
+         gv_vl_pu_ser   , gv_vl_per_sum     , gv_vl_pu_tot.
+
+  CLEAR: gv_qt_hpeinh, gv_vl_pu_fr1, gv_maktx, gv_timestamp, gv_datetime.
+
+  CLEAR: gv_vl_per_gr, gv_vl_per_fr1, gv_vl_per_fr3, gv_vl_per_bsx, gv_vl_per_ser, gv_vl_per_sum.
+  CLEAR: gv_percent_gr  , gv_percent_fr1    , gv_percent_fr3, gv_percent_bsx, gv_percent_ser.
+ENDFORM.
+
+FORM clear_var_period.
+  CLEAR: gv_per_gr, gv_per_gr_ic, gv_per_fr1, gv_per_fr3, gv_per_bsx, gv_per_ser, gv_qt_per.
+
+ENDFORM.
+
+FORM clear_var_pivot .
+
+  CLEAR: gv_vl_gr,      gv_vl_wrx,     gv_vl_wrx_ic,
+         gv_vl_bsv,     gv_vl_bsv_ic,  gv_vl_prd,
+         gv_vl_prd_ic,  gv_vl_fr1,     gv_vl_fr3,
+         gv_vl_bsx.
+
+  CLEAR: gv_vl_ser,     gv_vl_hsl,     gv_vl_wsl,
+         gv_qt_msl,     gv_qt_rmsl,    gv_qt_lbkum,
+         gv_qt_mov,     gv_vl_icp,     gv_vl_un_icp,
+         gv_vl_ser_ic.
+
+  CLEAR: gv_vl_gr_ic,   gv_vl_fx,      gv_type_rec,
+         gv_type,       gv_vl_hsl_per, gv_source.
+
+
+  CLEAR: gv_bp,         gv_lifnr,      gv_kunnr.
+
+
+
+ENDFORM.
+
+FORM clear_variables_acdoca.
+
+  CLEAR: gv_doc   , gv_doc_old, gv_year , gv_werks      , gv_matnr,
+         gv_hpeinh, gv_poper  , gv_gjahr, gv_fiscyearper, gv_belnr,
+         gv_buzei , gv_blart  , gv_ktosl, gv_awitem     , gv_awitgrp,
+         gv_bukrs , gv_rhcur  , gv_rwcur, gv_mlptyp     , gv_mlcateg,
+         gv_budat , gv_1stcur , gv_inv_mov_categ        , gv_bp,
+         gv_lifnr , gv_kunnr  , gv_awref, gv_aworg      , gv_bklas.
+
+ENDFORM.
+
+FORM convert_timestamp.
+
+  DATA: lv_timestamp TYPE timestamp,
+        lv_date      TYPE sy-datum,
+        lv_time      TYPE sy-uzeit.
+
+  lv_timestamp = gv_timestamp.
+
+  CONVERT TIME STAMP lv_timestamp TIME ZONE sy-zonlo
+    INTO DATE lv_date TIME lv_time.
+
+  " Format the date and time into a string
+  gv_datetime = |{ lv_date DATE = USER } { lv_time TIME = USER }|.
+
+
+ENDFORM.
+
+FORM fetch_saved_period_data USING p_bukrs TYPE bukrs
+                                    p_saved TYPE ty_period_tab.
+
+  DATA: lt_output     TYPE STANDARD TABLE OF y0000co_cogs,
+        ls_blart      TYPE ty_blart,
+        lv_last_blart TYPE blart.
+
+  DATA: lv_last_matnr TYPE matnr,
+        lv_maktx      TYPE maktx.
+
+  TYPES: BEGIN OF ty_matnr_scope,
+           matnr TYPE matnr,
+         END OF ty_matnr_scope.
+
+  TYPES: BEGIN OF ty_maktx_lookup,
+           matnr TYPE matnr,
+           maktx TYPE maktx,
+         END OF ty_maktx_lookup.
+
+  DATA: lt_matnr_scope TYPE STANDARD TABLE OF ty_matnr_scope,
+        lt_maktx       TYPE STANDARD TABLE OF ty_maktx_lookup.
+
+  PERFORM get_doc_type_description.
+
+  SORT gt_blart BY blart.
+
+  SELECT *
+    FROM y0000co_cogs
+    INTO TABLE @lt_output
+    FOR ALL ENTRIES IN @p_saved
+    WHERE bukrs       = @p_bukrs
+      AND werks       IN @s_werks
+      AND matnr       IN @s_matnr
+      AND fiscyearper = @p_saved-table_line.
+
+  SORT lt_output BY bukrs werks matnr blart timestamp type.
+
+  " ---- bulk-fetch of the material description ----
+  " replaces a SELECT SINGLE per distinct material (potentially
+  " hundreds/thousands of round-trips) with a single SELECT using
+  " FOR ALL ENTRIES, followed by an in-memory lookup in the LOOP.
+
+  lt_matnr_scope = VALUE #( FOR GROUPS <grp_mat> OF <fs_mat> IN lt_output
+                             GROUP BY ( matnr = <fs_mat>-matnr )
+                             ( matnr = <grp_mat>-matnr ) ).
+
+  IF lt_matnr_scope[] IS NOT INITIAL.
+
+    SELECT matnr, maktx
+      FROM makt
+      INTO TABLE @lt_maktx
+      FOR ALL ENTRIES IN @lt_matnr_scope
+      WHERE matnr = @lt_matnr_scope-matnr
+        AND spras = @sy-langu.
+
+    SORT lt_maktx BY matnr.
+
+  ENDIF.
+
+  CLEAR: lv_last_blart,
+         ls_blart.
+
+  CLEAR: lv_last_matnr,
+         lv_maktx.
+
+  LOOP AT lt_output ASSIGNING FIELD-SYMBOL(<fs_output>).
+
+    APPEND INITIAL LINE TO gt_out ASSIGNING FIELD-SYMBOL(<fs_out_new>).
+
+    MOVE-CORRESPONDING <fs_output> TO <fs_out_new>.
+
+    " ---- material description (cached on MATNR change, now
+    " reading from lt_maktx in memory instead of hitting the database) ----
+    IF <fs_output>-matnr <> lv_last_matnr.
+
+      READ TABLE lt_maktx INTO DATA(ls_maktx_read)
+        WITH KEY matnr = <fs_output>-matnr
+        BINARY SEARCH.
+
+      IF sy-subrc = 0.
+        lv_maktx = ls_maktx_read-maktx.
+      ELSE.
+        CLEAR lv_maktx.
+      ENDIF.
+
+      lv_last_matnr = <fs_output>-matnr.
+
+    ENDIF.
+
+    IF <fs_output>-type = 'PT'.
+
+      <fs_out_new>-line_color = 'C410'.
+      <fs_out_new>-maktx      = 'PERIOD TOTAL'.
+
+    ELSE.
+
+      IF <fs_output>-blart <> lv_last_blart.
+
+        READ TABLE gt_blart
+             INTO ls_blart
+             WITH KEY blart = <fs_output>-blart
+             BINARY SEARCH.
+
+        IF sy-subrc = 0.
+          lv_last_blart = <fs_output>-blart.
+        ELSE.
+          lv_last_blart = <fs_output>-blart.
+          CLEAR ls_blart.
+        ENDIF.
+
+      ENDIF.
+
+      <fs_out_new>-ds_blart = ls_blart-ltext.
+      <fs_out_new>-maktx    = lv_maktx.
+
+    ENDIF.
+
+    gv_timestamp = <fs_output>-timestamp.
+    PERFORM convert_timestamp.
+    <fs_out_new>-datetime = gv_timestamp.
+
+  ENDLOOP.
+
+ENDFORM.
+
+FORM fill_out_acum.
+
+
+  CHECK gv_ck_change_acum = 'X'.
+
+  CHECK gv_avg_ck IS INITIAL.
+
+  CHECK gv_avg IS INITIAL.
+
+  CLEAR gs_out_acum.
+
+  gs_out_acum-type_rec    = gv_type_rec.
+  gs_out_acum-type        = 'PC'.
+  gs_out_acum-maktx       = 'PERIOD CLOSING - ACCUMULATED'.
+  gs_out_acum-timestamp   = <fs_acdoca>-timestamp.
+  gs_out_acum-datetime    = gv_datetime.
+  gs_out_acum-bukrs       = <fs_acdoca>-rbukrs.
+  gs_out_acum-werks       = gv_werks.
+
+  gs_out_acum-poper       = gs_out_item-poper.
+  gs_out_acum-gjahr       = gs_out_item-gjahr.
+  gs_out_acum-fiscyearper = gs_out_item-fiscyearper.
+  gs_out_acum-matnr       = gv_matnr.
+
+  gs_out_acum-hpeinh      = gv_qt_hpeinh.
+
+  gs_out_acum-msl         = gv_qt_ini_per.
+  gs_out_acum-tot_qtty    = gv_qt_acum.
+
+  gv_qt_ini_per           = gv_qt_acum - gv_qt_per.
+  gs_out_acum-lbkum       = gv_qt_ini_per.
+
+  gs_out_acum-lbkum       = gs_out_per-lbkum.
+  gs_out_acum-msl         = gs_out_per-msl.
+  gs_out_acum-tot_qtty    = gs_out_per-tot_qtty.
+
+
+  gs_out_acum-gr          = gv_per_gr  .
+  gs_out_acum-fr1         = gv_per_fr1 .
+  gs_out_acum-fr3         = gv_per_fr3   .
+  gs_out_acum-bsx         = gv_per_bsx  .
+  gs_out_acum-ser         = gv_per_ser  .
+
+
+  gs_out_acum-unit_gr     = gv_vl_per_gr.
+  gs_out_acum-unit_fr1    = gv_vl_per_fr1.
+  gs_out_acum-unit_fr3    = gv_vl_per_fr3.
+  gs_out_acum-unit_bsx    = gv_vl_per_bsx.
+  gs_out_acum-unit_ser    = gv_vl_per_ser.
+
+
+  gs_out_acum-pu_gr       = gv_vl_per_gr  * gv_qt_hpeinh.
+  gs_out_acum-pu_fr1      = gv_vl_per_fr1 * gv_qt_hpeinh.
+  gs_out_acum-pu_fr3      = gv_vl_per_fr3 * gv_qt_hpeinh.
+  gs_out_acum-pu_bsx      = gv_vl_per_bsx * gv_qt_hpeinh.
+  gs_out_acum-pu_ser      = gv_vl_per_ser * gv_qt_hpeinh.
+
+
+  gs_out_acum-ac_wrx      = gv_acum_gr  .
+  gs_out_acum-ac_fr1      = gv_acum_fr1 .
+  gs_out_acum-ac_fr3      = gv_acum_fr3 .
+  gs_out_acum-ac_bsx      = gv_acum_bsx .
+  gs_out_acum-ac_ser      = gv_acum_ser .
+
+
+  gs_out_acum-ac_tot      = gv_acum_tot.
+
+  gs_out_acum-price       = gv_vl_price.
+  gs_out_acum-pu_tot      = gv_vl_price_per .
+
+*  APPEND gs_out_acum TO gt_out.
+
+  CLEAR gv_ck_change_acum .
+
+
+
+ENDFORM.
+
+FORM fill_out_item.
+
+  DATA : lv_total TYPE ty_num,
+         lv_dif   TYPE ty_num,
+         ls_blart TYPE ty_blart,
+         lv_print TYPE char1.
+
+  PERFORM convert_timestamp.
+
+  CHECK gv_ck_change_item = 'X'.
+
+  lv_print = 'X'.
+
+  IF gv_avg_ck IS NOT INITIAL.
+    EXIT.
+  ENDIF.
+
+  CLEAR gs_out_item.
+
+  READ TABLE gt_blart
+  INTO ls_blart
+  WITH KEY blart = gv_blart.
+
+
+  gs_out_item-ds_blart      = ls_blart-ltext.
+
+  gs_out_item-type_rec      = gv_type_rec.
+  gs_out_item-type          = 'IT'.
+  gs_out_item-timestamp     = gv_timestamp.
+  gs_out_item-datetime      = gv_datetime.
+  gs_out_item-bukrs         = gv_bukrs.
+  gs_out_item-werks         = gv_werks.
+
+  gs_out_item-poper         = gv_poper.
+  gs_out_item-gjahr         = gv_gjahr.
+  gs_out_item-fiscyearper   = gv_fiscyearper.
+  gs_out_item-matnr         = gv_matnr.
+  gs_out_item-maktx         = gv_maktx .
+
+  gs_out_item-belnr         = gv_belnr.
+  gs_out_item-buzei         = gv_buzei.
+  gs_out_item-budat         = gv_budat.
+  gs_out_item-blart         = gv_blart.
+  gs_out_item-ktosl         = gv_ktosl.
+  gs_out_item-bklas         = gv_bklas.
+
+  gs_out_item-hpeinh        = gv_qt_hpeinh.
+  gs_out_item-rhcur         = gv_rhcur.
+  gs_out_item-rwcur         = gv_rwcur.
+
+  gs_out_item-awitem        = gv_awitem.
+  gs_out_item-awitgrp       = gv_awitgrp.
+  gs_out_item-mlptyp        = gv_mlptyp.
+  gs_out_item-mlcateg       = gv_mlcateg.
+  gs_out_item-inv_mov_categ = gv_inv_mov_categ.
+
+  gs_out_item-hsl           = gv_vl_hsl   .
+  gs_out_item-hsl_per       = gv_vl_hsl_per .
+
+  gs_out_item-wsl           = gv_vl_wsl   .
+  gs_out_item-msl           = gv_qt_msl   .
+  gs_out_item-rmsl          = gv_qt_rmsl  .
+  gs_out_item-lbkum         = gv_qt_lbkum .
+  gs_out_item-tot_qtty      = gv_qt_acum  .
+
+
+  gs_out_item-gr            = gv_vl_gr  .
+  gs_out_item-fr1           = gv_vl_fr1 .
+  gs_out_item-fr3           = gv_vl_fr3 .
+  gs_out_item-bsx           = gv_vl_bsx .
+  gs_out_item-ser           = gv_vl_ser .
+
+
+  gs_out_item-icp           = gv_vl_un_icp.
+  gs_out_item-wrx_ic        = gv_vl_gr_ic.
+
+  PERFORM log_debug_point USING 'fill_out_item: wrx_ic gravado'.
+
+
+  gs_out_item-fx            = gv_vl_fx.
+
+  IF lv_print IS NOT INITIAL.
+
+    gs_out_item-unit_gr       = gv_vl_per_gr.
+    gs_out_item-unit_fr1      = gv_vl_per_fr1.
+    gs_out_item-unit_fr3      = gv_vl_per_fr3.
+    gs_out_item-unit_bsx      = gv_vl_per_bsx.
+    gs_out_item-unit_ser      = gv_vl_per_ser.
+    gs_out_item-unit_sum      = gv_vl_per_sum.
+
+
+    gs_out_item-pu_gr         = gv_vl_per_gr  * gv_qt_hpeinh.
+    gs_out_item-pu_fr1        = gv_vl_per_fr1 * gv_qt_hpeinh.
+    gs_out_item-pu_fr3        = gv_vl_per_fr3 * gv_qt_hpeinh.
+    gs_out_item-pu_bsx        = gv_vl_per_bsx * gv_qt_hpeinh.
+    gs_out_item-pu_ser        = gv_vl_per_ser * gv_qt_hpeinh.
+
+  ENDIF.
+
+
+  gs_out_item-pu_tot_ac     =  gs_out_item-pu_gr   +  gs_out_item-pu_fr1 + gs_out_item-pu_fr3 + gs_out_item-pu_bsx + gs_out_item-pu_ser.
+
+  gs_out_item-ac_wrx        = gv_acum_gr  .
+  gs_out_item-ac_wrx_ic     = gv_acum_gr_ic .
+  gs_out_item-ac_fr1        = gv_acum_fr1 .
+  gs_out_item-ac_fr3        = gv_acum_fr3 .
+  gs_out_item-ac_bsx        = gv_acum_bsx .
+  gs_out_item-ac_ser        = gv_acum_ser .
+
+  gs_out_item-ac_tot        = gv_acum_tot.
+
+  PERFORM log_debug_point USING 'fill_out_item: ac_tot/pu_tot gravados'.
+
+  gs_out_item-price         = gv_vl_price.
+  gs_out_item-pu_tot        = gv_vl_price_per . " TODO arrumar
+  gs_out_item-rkcur         = gv_1stcur.
+
+  gs_out_item-awref         = gv_awref.
+  gs_out_item-aworg         = gv_aworg.
+
+
+  IF gv_avg IS NOT INITIAL.
+
+    IF  gv_blart = 'WE' .
+
+
+      IF gv_mlptyp <> 'VL' AND gv_mlptyp <> 'BL' .
+        READ TABLE gt_avg WITH KEY werks = gv_werks matnr = gv_matnr TRANSPORTING NO FIELDS.
+
+        CHECK sy-subrc IS NOT INITIAL.
+
+        lv_total = gv_vl_per_gr +  gv_vl_per_fr1  + gv_vl_per_fr3 + gv_vl_per_bsx + gv_vl_per_ser .
+
+        IF lv_total <> 0.
+
+          CLEAR gs_avg.
+
+
+          gs_avg-type     = <fs_acdoca>-type_item.
+          gs_avg-type_rec = <fs_acdoca>-type_rec.
+          gs_avg-bukrs  = gv_bukrs.
+          gs_avg-werks  = gv_werks.
+          gs_avg-matnr  = gv_matnr.
+          gs_avg-gr     = gv_vl_per_gr  / lv_total .
+          gs_avg-fr1    = gv_vl_per_fr1 / lv_total .
+          gs_avg-fr3    = gv_vl_per_fr3 / lv_total .
+          gs_avg-bsx    = gv_vl_per_bsx / lv_total .
+          gs_avg-ser    = gv_vl_per_ser / lv_total .
+
+          lv_dif  = 1 - gs_avg-gr - gs_avg-fr1 - gs_avg-fr3 - gs_avg-bsx - gs_avg-ser.
+
+          gs_avg-gr = gs_avg-gr + lv_dif.
+
+
+          APPEND gs_avg TO gt_avg.
+          gv_avg_ck = 'X'.
+
+          CHECK gv_avg_ck IS INITIAL.
+        ENDIF.
+
+      ENDIF.
+
+
+
+    ENDIF.
+
+  ELSE.
+
+    IF gv_qt_lbkum  =  0  AND gv_vl_hsl =  0 .
+      lv_print = ''.
+    ENDIF.
+
+    IF lv_print IS NOT INITIAL.
+
+      PERFORM log_debug_point USING 'fill_out_item: antes do APPEND final'.
+
+      APPEND gs_out_item TO gt_out.
+
+    ENDIF.
+
+  ENDIF.
+
+  CLEAR gv_ck_change_item.
+  PERFORM clear_var_pivot .
+  PERFORM set_variables_acdoca.
+
+
+ENDFORM.
+
+FORM fill_out_period.
+
+  DATA lv_total TYPE wrbtr.
+
+  CHECK gv_ck_change_per = 'X'.
+
+  CLEAR gs_out_per.
+
+  gs_out_per-line_color  = 'C410'. "411
+  gs_out_per-type_rec    = gs_out_item-type_rec.
+  gs_out_per-type        = 'PT'.
+  gs_out_per-maktx       = 'PERIOD TOTAL'.
+  gs_out_per-timestamp   = gs_out_item-timestamp.
+  gs_out_per-datetime    = gv_datetime.
+  gs_out_per-bukrs       = gs_out_item-bukrs.
+  gs_out_per-werks       = gs_out_item-werks.
+  gs_out_per-bklas       = gs_out_item-bklas.
+
+  gs_out_per-poper       = gs_out_item-poper.
+  gs_out_per-gjahr       = gs_out_item-gjahr.
+  gs_out_per-fiscyearper = gs_out_item-fiscyearper.
+  gs_out_per-matnr       = gs_out_item-matnr.
+
+  gs_out_per-hpeinh      = gv_qt_hpeinh.
+
+  gs_out_per-msl         = gv_qt_per.
+  gs_out_per-tot_qtty    = gv_qt_acum.
+
+  gv_qt_ini_per          = gv_qt_acum - gv_qt_per.
+  gs_out_per-lbkum       = gv_qt_ini_per.
+
+  gs_out_per-gr          = gv_per_gr  .
+  gs_out_per-fr1         = gv_per_fr1 .
+  gs_out_per-fr3         = gv_per_fr3 .
+  gs_out_per-bsx         = gv_per_bsx .
+  gs_out_per-ser         = gv_per_ser .
+
+  gs_out_per-gr          = gv_acum_gr  .
+  gs_out_per-fr1         = gv_acum_fr1 .
+  gs_out_per-fr3         = gv_acum_fr3 .
+  gs_out_per-bsx         = gv_acum_bsx .
+  gs_out_per-ser         = gv_acum_ser .
+
+  gs_out_per-unit_gr     = gv_vl_per_gr.
+  gs_out_per-unit_fr1    = gv_vl_per_fr1.
+  gs_out_per-unit_fr3    = gv_vl_per_fr3.
+  gs_out_per-unit_bsx    = gv_vl_per_bsx.
+  gs_out_per-unit_ser    = gv_vl_per_ser.
+
+  gs_out_per-pu_gr        = gv_vl_per_gr  * gv_qt_hpeinh.
+  gs_out_per-pu_fr1       = gv_vl_per_fr1 * gv_qt_hpeinh.
+  gs_out_per-pu_fr3       = gv_vl_per_fr3 * gv_qt_hpeinh.
+  gs_out_per-pu_bsx       = gv_vl_per_bsx * gv_qt_hpeinh.
+  gs_out_per-pu_ser       = gv_vl_per_ser * gv_qt_hpeinh.
+
+  gs_out_per-pu_tot_ac   =  gs_out_item-pu_gr   +  gs_out_item-pu_fr1 + gs_out_item-pu_fr3 + gs_out_item-pu_bsx + gs_out_item-pu_ser.
+  gs_out_per-unit_sum      = gv_vl_per_sum.
+
+
+  IF gv_vl_per_gr = 0 .
+    gs_out_per-pu_gr      = gv_vl_pu_gr .
+
+    IF gv_qt_hpeinh <> 0 .
+      gs_out_per-unit_gr    = gv_vl_pu_gr / gv_qt_hpeinh.
+    ENDIF.
+  ENDIF.
+
+  IF gv_vl_per_fr1 = 0.
+    gs_out_per-pu_fr1     = gv_vl_pu_fr1 .
+    IF gv_qt_hpeinh <> 0 .
+      gs_out_per-unit_fr1   = gv_vl_pu_fr1 / gv_qt_hpeinh.
+    ENDIF.
+  ENDIF.
+
+  IF gv_vl_per_fr3 = 0.
+    gs_out_per-pu_fr3     = gv_vl_pu_fr3 .
+    IF gv_qt_hpeinh <> 0 .
+      gs_out_per-unit_fr3   = gv_vl_pu_fr3 / gv_qt_hpeinh.
+    ENDIF.
+  ENDIF.
+
+  IF gv_vl_per_bsx = 0.
+    gs_out_per-pu_bsx     = gv_vl_pu_bsx .
+    IF gv_qt_hpeinh <> 0 .
+      gs_out_per-unit_bsx   = gv_vl_pu_bsx / gv_qt_hpeinh.
+    ENDIF.
+  ENDIF.
+
+  IF gv_vl_per_ser = 0.
+    gs_out_per-pu_ser     = gv_vl_pu_ser .
+    IF gv_qt_hpeinh <> 0 .
+      gs_out_per-unit_ser   = gv_vl_pu_ser / gv_qt_hpeinh.
+    ENDIF.
+  ENDIF.
+
+
+  gs_out_per-ac_wrx       = gv_acum_gr  .
+  gs_out_per-wrx_ic       = gv_acum_gr_ic.
+  gs_out_per-ac_wrx_ic    = gv_acum_gr_ic .
+
+  IF gv_qt_acum <> 0.
+    gs_out_per-icp        = gv_acum_gr_ic / gv_qt_acum.
+  ELSE.
+    gs_out_per-icp        = 0.
+  ENDIF.
+
+  IF gv_acum_gr_ic <> 0  AND gv_acum_gr_ic > ( 1 / 10000 ).
+    gs_out_per-fx           = gv_acum_gr / gv_acum_gr_ic.
+  ELSE.
+    gs_out_per-fx           = 0.
+  ENDIF.
+
+  gs_out_per-ac_fr1       = gv_acum_fr1 .
+  gs_out_per-ac_fr3       = gv_acum_fr3 .
+  gs_out_per-ac_bsx       = gv_acum_bsx .
+  gs_out_per-ac_ser       = gv_acum_ser .
+
+  gs_out_per-ac_tot      = gv_acum_tot.
+
+  gs_out_per-price       = gv_vl_price.
+  gs_out_per-pu_tot      = gv_vl_price_per . " TODO arrumar
+
+  IF gv_avg IS INITIAL.
+
+    IF ( gv_vl_per_sum <> 0 OR gv_qt_per <> 0 OR gv_qt_acum <> 0 ) .
+
+      APPEND VALUE ty_precision(
+          bukrs          = gs_out_per-bukrs
+          werks          = gs_out_per-werks
+          matnr          = gs_out_per-matnr
+          bklas          = gs_out_per-bklas
+          fiscyearper    = gs_out_per-fiscyearper
+          ac_wrx         = gv_acum_gr
+          ac_wrx_ic      = gv_acum_gr_ic
+          ac_fr1         = gv_acum_fr1
+          ac_fr3         = gv_acum_fr3
+          ac_bsx         = gv_acum_bsx
+          ac_ser         = gv_acum_ser
+          ac_tot         = gv_acum_tot
+          tot_qtty       = gv_qt_acum
+          per_gr         = gv_per_gr
+          per_gr_ic      = gv_per_gr_ic
+          per_fr1        = gv_per_fr1
+          per_fr3        = gv_per_fr3
+          per_bsx        = gv_per_bsx
+          per_ser        = gv_per_ser
+          qt_per         = gv_qt_per
+          qt_ini_per     = gv_qt_ini_per
+          qt_hpeinh      = gv_qt_hpeinh
+          percent_gr     = gv_percent_gr
+          percent_fr1    = gv_percent_fr1
+          percent_fr3    = gv_percent_fr3
+          percent_bsx    = gv_percent_bsx
+          percent_ser    = gv_percent_ser
+          last_timestamp = gs_out_per-timestamp
+          vl_per_gr      = gv_vl_per_gr
+          vl_per_fr1     = gv_vl_per_fr1
+          vl_per_fr3     = gv_vl_per_fr3
+          vl_per_bsx     = gv_vl_per_bsx
+          vl_per_ser     = gv_vl_per_ser
+          vl_per_sum     = gv_vl_per_sum
+          vl_price       = gv_vl_price
+          vl_price_per   = gv_vl_price_per
+          vl_pu_gr       = gv_vl_pu_gr
+          vl_pu_fr1      = gv_vl_pu_fr1
+          vl_pu_fr3      = gv_vl_pu_fr3
+          vl_pu_bsx      = gv_vl_pu_bsx
+          vl_pu_ser      = gv_vl_pu_ser
+          vl_pu_tot      = gv_vl_pu_tot
+        ) TO gt_precision.
+
+      APPEND gs_out_per TO gt_out.
+    ENDIF.
+
+  ENDIF.
+
+  CLEAR gv_ck_change_per.
+
+  PERFORM clear_var_period.
+
+  gv_ck_change_acum = 'X'.
+
+
+
+ENDFORM.
+
+FORM get_aux_data.
+
+  TYPES: BEGIN OF ty_bseg_light,
+           bukrs TYPE bseg-bukrs,
+           belnr TYPE bseg-belnr,
+           gjahr TYPE bseg-gjahr,
+           vbel2 TYPE bseg-vbel2,
+         END OF ty_bseg_light.
+
+  TYPES: BEGIN OF ty_vbak_light,
+           vbeln TYPE vbak-vbeln,
+           kunnr TYPE vbak-kunnr,
+           vkorg TYPE vbak-vkorg,
+           vtweg TYPE vbak-vtweg,
+           spart TYPE vbak-spart,
+         END OF ty_vbak_light.
+
+
+  DATA: lt_bp_hash TYPE HASHED TABLE OF ty_bp
+                   WITH UNIQUE KEY rbukrs belnr gjahr.
+
+  lt_bp_hash = gt_bp.
+
+  DATA lt_bseg TYPE STANDARD TABLE OF ty_bseg_light.
+
+  DATA lt_vbeln TYPE SORTED TABLE OF vbak-vbeln
+         WITH UNIQUE KEY table_line.
+
+  DATA lt_vbak TYPE STANDARD TABLE OF ty_vbak_light.
+
+  DATA lt_vbak_hash TYPE HASHED TABLE OF ty_vbak_light
+        WITH UNIQUE KEY vbeln.
+
+
+  SORT gt_out.
+  DELETE ADJACENT DUPLICATES FROM gt_out.
+
+  CHECK gt_out IS NOT INITIAL.
+
+  SELECT bukrs belnr gjahr vbel2
+    FROM bseg
+    INTO CORRESPONDING FIELDS OF TABLE lt_bseg
+    FOR ALL ENTRIES IN gt_out
+    WHERE bukrs = gt_out-bukrs
+      AND belnr = gt_out-belnr
+      AND gjahr = gt_out-gjahr.
+
+
+
+  SORT lt_bseg BY bukrs belnr gjahr.
+
+  LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_out>).
+    READ TABLE lt_bseg ASSIGNING FIELD-SYMBOL(<fs_bseg>)
+      WITH KEY bukrs = <fs_out>-bukrs
+               belnr = <fs_out>-belnr
+               gjahr = <fs_out>-gjahr.
+
+
+    IF <fs_out>-type_rec  = 'PT'.
+      <fs_out>-maktx  = 'PERIOD TOTAL'.
+    ENDIF.
+
+    IF sy-subrc = 0.
+      <fs_out>-vbel2 = <fs_bseg>-vbel2.
+    ENDIF.
+  ENDLOOP.
+
+
+
+
+  LOOP AT gt_out ASSIGNING <fs_out>.
+    IF <fs_out>-vbel2 IS NOT INITIAL.
+      INSERT <fs_out>-vbel2 INTO TABLE lt_vbeln.
+    ENDIF.
+  ENDLOOP.
+
+
+
+
+  IF lt_vbeln IS NOT INITIAL.
+    SELECT vbeln kunnr vkorg vtweg spart
+      FROM vbak
+      INTO TABLE lt_vbak
+      FOR ALL ENTRIES IN lt_vbeln
+      WHERE vbeln = lt_vbeln-table_line.
+  ENDIF.
+
+
+  lt_vbak_hash = lt_vbak.
+
+
+
+*  ***************** MSEG
+
+  " --- tipos chave mseg (agora incluindo MJahr)
+  TYPES: BEGIN OF ty_mseg_key,
+           mblnr TYPE mseg-mblnr,
+           mjahr TYPE mseg-mjahr,
+           zeile TYPE mseg-zeile,
+         END OF ty_mseg_key.
+
+  TYPES: BEGIN OF ty_mseg_sel,
+           mblnr TYPE mseg-mblnr,
+           mjahr TYPE mseg-mjahr,
+           zeile TYPE mseg-zeile,
+           bwart TYPE mseg-bwart,
+           matnr TYPE mseg-matnr,
+         END OF ty_mseg_sel.
+
+  TYPES: BEGIN OF ty_t156ht,
+           spras TYPE t156ht-spras,
+           bwart TYPE t156ht-bwart,
+           btext TYPE t156ht-btext,
+         END OF ty_t156ht.
+
+
+
+
+  " --- auxiliary table declarations
+  DATA: lt_mseg_keys TYPE SORTED TABLE OF ty_mseg_key
+                        WITH UNIQUE KEY mblnr mjahr zeile,
+        lt_mseg      TYPE STANDARD TABLE OF ty_mseg_sel,
+        lt_mseg_hash TYPE HASHED TABLE OF ty_mseg_sel "mseg
+                        WITH UNIQUE KEY mblnr mjahr zeile,
+        lt_t156ht    TYPE HASHED TABLE OF ty_t156ht
+                        WITH UNIQUE KEY  spras bwart.
+
+  " --- build keys from GT_OUT
+  LOOP AT gt_out ASSIGNING <fs_out>.
+    " only inserts if we have all 3 key components
+    IF <fs_out>-awref IS NOT INITIAL
+       AND <fs_out>-aworg IS NOT INITIAL
+       AND <fs_out>-awitem IS NOT INITIAL.
+
+      INSERT VALUE ty_mseg_key(
+        mblnr = <fs_out>-awref
+        mjahr = <fs_out>-aworg
+        zeile = <fs_out>-awitem )
+        INTO TABLE lt_mseg_keys.
+    ENDIF.
+  ENDLOOP.
+
+
+  " --- select mseg using all 3 columns
+  IF lt_mseg_keys IS NOT INITIAL.
+    SELECT mblnr, mjahr, zeile, bwart, matnr
+      FROM mseg
+      INTO TABLE @lt_mseg
+      FOR ALL ENTRIES IN @lt_mseg_keys
+      WHERE mblnr = @lt_mseg_keys-mblnr
+        AND mjahr = @lt_mseg_keys-mjahr
+        AND zeile = @lt_mseg_keys-zeile.
+
+  ENDIF.
+
+  " --- select movement type texts (user's language)
+  SELECT DISTINCT spras, bwart, btext
+    FROM t156ht
+    INTO TABLE @lt_t156ht
+    WHERE spras = @sy-langu.
+
+
+
+  " --- build hashtable for lookup (key includes mjahr)
+  lt_mseg_hash = lt_mseg.
+
+*  ***************** MSEG
+
+
+  LOOP AT gt_out ASSIGNING <fs_out>.
+
+    READ TABLE lt_vbak_hash ASSIGNING FIELD-SYMBOL(<fs_vbak>)
+         WITH KEY vbeln = <fs_out>-vbel2.
+
+    IF sy-subrc = 0.
+      <fs_out>-kunnr_vbak = <fs_vbak>-kunnr.
+      <fs_out>-vkorg = <fs_vbak>-vkorg.
+      <fs_out>-vtweg = <fs_vbak>-vtweg.
+      <fs_out>-spart = <fs_vbak>-spart.
+    ENDIF.
+
+
+    " --- BP lookup (LIFNR/KUNNR) ---
+    READ TABLE lt_bp_hash ASSIGNING FIELD-SYMBOL(<fs_bp>)
+         WITH KEY rbukrs = <fs_out>-bukrs
+                  belnr  = <fs_out>-belnr
+                  gjahr  = <fs_out>-gjahr.
+
+    IF sy-subrc = 0.
+      <fs_out>-lifnr = <fs_bp>-lifnr.
+      <fs_out>-kunnr = <fs_bp>-kunnr.
+    ENDIF.
+
+
+    " --- MSEG lookup (MBLNR + MJahr + ZEILE)
+    READ TABLE lt_mseg_hash ASSIGNING FIELD-SYMBOL(<fs_mseg>)
+         WITH KEY mblnr = <fs_out>-awref
+                  mjahr = <fs_out>-aworg
+                  zeile = <fs_out>-awitem.
+
+    IF sy-subrc = 0.
+      <fs_out>-bwart = <fs_mseg>-bwart.
+      <fs_out>-matnr = <fs_mseg>-matnr.
+
+      " --- look up description in T156HT
+      READ TABLE lt_t156ht ASSIGNING FIELD-SYMBOL(<fs_t156ht>)
+           WITH KEY bwart = <fs_mseg>-bwart
+                    spras = sy-langu.
+      IF sy-subrc = 0.
+        <fs_out>-bwtext = <fs_t156ht>-btext.
+      ENDIF.
+    ENDIF.
+
+
+
+  ENDLOOP.
+
+ENDFORM.
+
+FORM get_blart_pr_bsx.
+
+  DATA : lv_vl_wrx    TYPE ty_num,
+         lv_vl_wrx_ic TYPE ty_num,
+         lv_vl_hsl    TYPE ty_num,
+         lv_vl_wsl    TYPE ty_num.
+
+  lv_vl_wrx      = gv_vl_wrx   .
+  lv_vl_wrx_ic   = gv_vl_wrx_ic.
+  lv_vl_hsl      = gv_vl_hsl   .
+  lv_vl_wsl      = gv_vl_wsl   .
+
+
+  gv_vl_hsl     = <fs_acdoca>-hsl * gv_factor .
+
+  IF gv_rhcur = gv_rwcur .
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor .
+  ELSE.
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor_wsl .
+  ENDIF.
+
+
+  gv_vl_wrx     = <fs_acdoca>-hsl * gv_factor .
+  gv_vl_wrx_ic  = <fs_acdoca>-wsl * gv_factor .
+
+
+  gv_vl_wrx     = gv_vl_wrx     + lv_vl_wrx .
+  gv_vl_wrx_ic  = gv_vl_wrx_ic  + lv_vl_wrx_ic .
+
+  gv_vl_hsl     = gv_vl_hsl     + lv_vl_hsl .
+  gv_vl_wsl     = gv_vl_wsl     + lv_vl_wsl .
+
+  gv_qt_msl     = <fs_acdoca>-msl.
+  gv_qt_rmsl    = <fs_acdoca>-rmsl.
+  gv_qt_lbkum   = <fs_acdoca>-lbkum.
+  gv_qt_mov     = <fs_acdoca>-msl.
+
+
+ENDFORM.
+
+FORM get_blart_rn_bsx.
+
+  DATA : lv_vl_ser    TYPE ty_num,
+         lv_vl_ser_ic TYPE ty_num,
+         lv_vl_bsx    TYPE ty_num.
+
+  lv_vl_ser      = gv_vl_ser    .
+  lv_vl_ser_ic   = gv_vl_ser_ic .
+  lv_vl_bsx      = gv_vl_bsx    .
+
+  gv_ktosl      = <fs_acdoca>-ktosl.
+
+
+  gv_vl_hsl     = gv_vl_hsl + ( <fs_acdoca>-hsl * gv_factor ).
+
+
+  IF gv_rhcur = gv_rwcur .
+    gv_vl_wsl     = gv_vl_wsl + ( <fs_acdoca>-wsl * gv_factor ).
+  ELSE.
+    gv_vl_wsl     = gv_vl_wsl + ( <fs_acdoca>-wsl * gv_factor_wsl ).
+  ENDIF.
+
+
+  " "Value only" postings (e.g. Direct Posting of Material,
+  " category ZU) - in these cases MSL/RMSL carry the stock BALANCE,
+  " not the document's movement (delta) - zeroed out so as not to
+  " wrongly inflate TOT_QTTY.
+  IF <fs_acdoca>-mlcateg = 'ZU'.
+
+    CLEAR: gv_qt_msl, gv_qt_rmsl, gv_qt_mov.
+    gv_qt_lbkum   = <fs_acdoca>-lbkum.
+
+  ELSE.
+
+    gv_qt_msl     = <fs_acdoca>-msl.
+    gv_qt_rmsl    = <fs_acdoca>-rmsl.
+    gv_qt_lbkum   = <fs_acdoca>-lbkum.
+    gv_qt_mov     = <fs_acdoca>-msl.
+
+  ENDIF.
+
+  gv_source     = 'X'. " get_blart_rn_bsx.
+
+  " ... (rest unchanged, no change until the READ TABLE) ...
+
+  READ TABLE gt_acdoca_frl
+  WITH KEY   werks    = gv_werks
+             matnr    = gv_matnr
+             belnr    = gv_belnr
+             awitgrp  = gv_awitgrp
+             ktosl    = 'FRL'
+  TRANSPORTING NO FIELDS.
+
+  IF sy-subrc IS  INITIAL.
+
+    gv_vl_ser     = <fs_acdoca>-hsl * gv_factor .
+    gv_vl_ser_ic  = <fs_acdoca>-wsl * gv_factor .
+
+    gv_vl_ser     = gv_vl_ser       + lv_vl_ser .
+    gv_vl_ser_ic  = gv_vl_ser_ic    + lv_vl_ser_ic .
+
+  ELSE.
+
+    gv_vl_bsx     = <fs_acdoca>-hsl * gv_factor .
+    gv_vl_bsx     = gv_vl_bsx       + lv_vl_bsx .
+
+  ENDIF.
+
+ENDFORM.
+
+FORM get_blart_rn_wrx.
+
+
+ENDFORM.
+
+FORM get_blart_wa_bsx.
+
+  gv_vl_hsl     = <fs_acdoca>-hsl * gv_factor .
+
+  IF gv_rhcur = gv_rwcur .
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor .
+  ELSE.
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor_wsl .
+  ENDIF.
+
+  gv_vl_wrx     = <fs_acdoca>-hsl * gv_factor .
+  gv_vl_wrx_ic  = <fs_acdoca>-wsl * gv_factor .
+
+
+  gv_qt_msl     = <fs_acdoca>-msl.
+  gv_qt_rmsl    = <fs_acdoca>-rmsl.
+  gv_qt_lbkum   = <fs_acdoca>-lbkum.
+  gv_qt_mov     = <fs_acdoca>-msl.
+
+
+ENDFORM.
+
+FORM get_blart_wa_bsx_deb.
+
+  gv_vl_hsl     = <fs_acdoca>-hsl * gv_factor .
+
+  IF gv_rhcur = gv_rwcur .
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor .
+  ELSE.
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor_wsl .
+  ENDIF.
+
+  gv_vl_wrx     = <fs_acdoca>-hsl * gv_factor .
+  gv_vl_wrx_ic  = <fs_acdoca>-wsl * gv_factor .
+
+
+  gv_qt_msl     = <fs_acdoca>-msl.
+  gv_qt_rmsl    = <fs_acdoca>-rmsl.
+  gv_qt_lbkum   = <fs_acdoca>-lbkum.
+  gv_qt_mov     = <fs_acdoca>-msl.
+
+
+ENDFORM.
+
+FORM get_blart_we_bsv.
+
+  DATA : lv_vl_bsv    TYPE ty_num,
+         lv_vl_bsv_ic TYPE ty_num.
+
+
+  IF <fs_acdoca>-type_rec <> 'V'.
+
+    lv_vl_bsv      = gv_vl_bsv   .
+    lv_vl_bsv_ic   = gv_vl_bsv_ic.
+
+
+    gv_vl_bsv     = ( <fs_acdoca>-hsl * -1 ) * gv_factor .
+
+    IF gv_rhcur = gv_rwcur .
+      gv_vl_bsv_ic  = ( <fs_acdoca>-wsl * -1 ) * gv_factor .
+    ELSE.
+      gv_vl_bsv_ic  = ( <fs_acdoca>-wsl * -1 ) * gv_factor_wsl .
+    ENDIF.
+
+    gv_vl_bsv     = gv_vl_bsv     + lv_vl_bsv .
+    gv_vl_bsv_ic  = gv_vl_bsv_ic  + lv_vl_bsv_ic .
+
+    gv_source     = 'X'. " get_blart_we_bsv.
+
+    IF <fs_acdoca>-type_rec = 'L'.
+      gv_source   = 'L'. " get_blart_we_bsv.
+    ENDIF.
+  ELSE.
+    gv_source   = 'V'. " get_blart_we_bsv.
+  ENDIF.
+
+ENDFORM.
+
+FORM get_blart_we_bsx.
+
+  gv_vl_hsl     = <fs_acdoca>-hsl * gv_factor .
+
+  IF gv_rhcur = gv_rwcur .
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor .
+  ELSE.
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor_wsl .
+  ENDIF.
+
+
+  gv_qt_msl     = <fs_acdoca>-msl   .
+  gv_qt_rmsl    = <fs_acdoca>-rmsl  .
+  gv_qt_lbkum   = <fs_acdoca>-lbkum .
+  gv_qt_mov     = <fs_acdoca>-msl   .
+
+
+ENDFORM.
+
+FORM get_blart_we_fr1.
+
+  DATA lv_vl_fr1 TYPE ty_num.
+
+  lv_vl_fr1     = gv_vl_fr1.
+
+  gv_vl_fr1     = ( <fs_acdoca>-hsl * -1 ) * gv_factor .
+
+  gv_vl_fr1     = gv_vl_fr1     + lv_vl_fr1 .
+
+  IF gv_type_rec <> 'V'. " 20.08
+    gv_source     = 'X'. " get_blart_we_fr1.
+  ENDIF.
+
+ENDFORM.
+
+FORM get_blart_we_fr3.
+
+  DATA lv_vl_fr3 TYPE ty_num.
+
+  lv_vl_fr3      = gv_vl_fr3  .
+
+  gv_vl_fr3     =  ( <fs_acdoca>-hsl * -1 ) * gv_factor .
+
+  gv_vl_fr3     = gv_vl_fr3     + lv_vl_fr3 .
+
+  gv_source     = 'X'. "get_blart_we_fr3.
+
+ENDFORM.
+
+FORM get_blart_we_gbb.
+
+  DATA lv_vl_liq  TYPE ty_num.
+
+  IF <fs_acdoca>-rwcur  = <fs_acdoca>-rhcur.
+    gv_vl_wrx     = ( <fs_acdoca>-hsl * -1 ) * gv_factor .
+    gv_vl_wrx_ic  = ( <fs_acdoca>-wsl * -1 ) * gv_factor .
+  ENDIF.
+
+  gv_source       = 'X'." get_blart_we_gbb.
+
+  IF <fs_acdoca>-type_rec = 'L'.
+    gv_source     = 'L'." get_blart_we_gbb.
+
+    gv_vl_per_ser = 0 .
+
+
+    IF ( gv_vl_per_gr + gv_vl_per_fr1 + gv_vl_per_fr3 + gv_vl_per_bsx + gv_vl_per_ser ) = 0.
+
+      READ TABLE gt_avg WITH KEY werks = gv_werks matnr = gv_matnr INTO gs_avg.
+
+      IF sy-subrc IS INITIAL.
+
+        gv_vl_per_gr  = ( gv_vl_hsl  * gs_avg-gr  ) / gv_qt_msl .
+        gv_vl_per_fr1 = ( gv_vl_hsl  * gs_avg-fr1 ) / gv_qt_msl .
+        gv_vl_per_fr3 = ( gv_vl_hsl  * gs_avg-fr3 ) / gv_qt_msl .
+        gv_vl_per_bsx = ( gv_vl_hsl  * gs_avg-bsx ) / gv_qt_msl .
+        gv_vl_per_ser = ( gv_vl_hsl  * gs_avg-ser ) / gv_qt_msl .
+
+      ENDIF.
+
+    ENDIF.
+
+    gv_vl_gr  = ( gv_vl_per_gr  * gv_qt_msl ) * 1 .
+    gv_vl_fr1 = ( gv_vl_per_fr1 * gv_qt_msl ) * 1 .
+    gv_vl_fr3 = ( gv_vl_per_fr3 * gv_qt_msl ) * 1 .
+    gv_vl_bsx = ( gv_vl_per_bsx * gv_qt_msl ) * 1 .
+    gv_vl_ser = ( gv_vl_per_ser * gv_qt_msl ) * 1 .
+
+    IF <fs_acdoca>-rwcur  = <fs_acdoca>-rhcur.
+      gv_vl_gr_ic  = gv_vl_wsl * gv_percent_gr  .
+    ENDIF.
+
+
+  ENDIF.
+
+  IF <fs_acdoca>-type_rec <> 'L' .
+
+    PERFORM calc_percent.
+
+    lv_vl_liq     = gv_vl_hsl   .
+    gv_vl_wrx     = lv_vl_liq   * gv_percent_gr  .
+    gv_vl_fr1     = lv_vl_liq   * gv_percent_fr1 .
+    gv_vl_fr3     = lv_vl_liq   * gv_percent_fr3 .
+    gv_vl_bsx     = lv_vl_liq   * gv_percent_bsx .
+    gv_vl_ser     = lv_vl_liq   * gv_percent_ser .
+
+
+
+    IF <fs_acdoca>-rwcur  = <fs_acdoca>-rhcur.
+      gv_vl_wrx_ic  = gv_vl_hsl * gv_percent_gr  .
+
+    ENDIF.
+
+  ENDIF.
+
+
+
+ENDFORM.
+
+FORM get_blart_we_prd.
+
+  DATA : lv_vl_prd    TYPE ty_num,
+         lv_vl_prd_ic TYPE ty_num.
+
+  lv_vl_prd      = gv_vl_prd   .
+  lv_vl_prd_ic   = gv_vl_prd_ic.
+
+  gv_vl_prd     = ( <fs_acdoca>-hsl * -1 ) * gv_factor .
+
+
+  IF gv_rhcur = gv_rwcur .
+    gv_vl_prd_ic  = ( <fs_acdoca>-wsl * -1 ) * gv_factor .
+  ELSE.
+    gv_vl_prd_ic  = ( <fs_acdoca>-wsl * -1 ) * gv_factor_wsl .
+  ENDIF.
+
+  gv_vl_prd     = gv_vl_prd     + lv_vl_prd .
+  gv_vl_prd_ic  = gv_vl_prd_ic  + lv_vl_prd_ic .
+
+  gv_source     = 'X'. " get_blart_we_prd.
+
+ENDFORM.
+
+FORM get_blart_we_ser.
+
+  DATA : lv_vl_ser    TYPE ty_num,
+         lv_vl_ser_ic TYPE ty_num.
+
+  lv_vl_ser     = gv_vl_ser    .
+  lv_vl_ser_ic  = gv_vl_ser_ic .
+
+  gv_vl_ser     = <fs_acdoca>-hsl * gv_factor .
+  gv_vl_ser_ic  = <fs_acdoca>-wsl * gv_factor .
+
+  IF gv_rhcur = gv_rwcur .
+    gv_vl_ser_ic  = <fs_acdoca>-wsl * gv_factor .
+  ELSE.
+    gv_vl_ser_ic  = <fs_acdoca>-wsl * gv_factor_wsl .
+  ENDIF.
+
+  gv_vl_ser     = gv_vl_ser       + lv_vl_ser .
+  gv_vl_ser_ic  = gv_vl_ser_ic    + lv_vl_ser_ic .
+
+  gv_source    = 'X'. " get_blart_we_ser.
+
+  IF <fs_acdoca>-type_rec = 'L'.
+    gv_source  = 'L'. " get_blart_we_ser.
+  ELSEIF <fs_acdoca>-type_rec = 'V'.
+    gv_source  = 'V'. " get_blart_we_ser.
+  ENDIF.
+
+ENDFORM.
+
+FORM get_blart_we_wrx.
+
+  DATA : lv_vl_wrx    TYPE ty_num,
+         lv_vl_wrx_ic TYPE ty_num.
+
+  lv_vl_wrx      = gv_vl_wrx   .
+  lv_vl_wrx_ic   = gv_vl_wrx_ic.
+
+
+  gv_vl_wrx     = ( <fs_acdoca>-hsl * -1 ) * gv_factor .
+  gv_vl_wrx_ic  = ( <fs_acdoca>-wsl * -1 ) * gv_factor .
+
+  IF gv_rhcur = gv_rwcur .
+    gv_vl_wrx_ic  = ( <fs_acdoca>-wsl * -1 ) * gv_factor .
+  ELSE.
+    gv_vl_wrx_ic  = ( <fs_acdoca>-wsl * -1 ) * gv_factor_wsl .
+  ENDIF.
+
+  gv_vl_wrx     = gv_vl_wrx     + lv_vl_wrx .
+  gv_vl_wrx_ic  = gv_vl_wrx_ic  + lv_vl_wrx_ic .
+
+  gv_source     = 'X'. " get_blart_we_wrx.
+
+ENDFORM.
+
+FORM get_blart_we_wrx_las.
+  DATA : lv_tot      TYPE ty_num,
+         lv_vl_liq   TYPE ty_num,
+         lv_perc_gr  TYPE ty_num,
+         lv_perc_fr1 TYPE ty_num,
+         lv_perc_fr3 TYPE ty_num,
+         lv_perc_bsx TYPE ty_num.
+
+  PERFORM log_debug_point USING 'get_blart_we_wrx_las'.
+
+  IF <fs_acdoca>-ktosl = 'WRX'.
+
+    lv_tot        = gv_acum_gr  + gv_acum_fr1 + gv_acum_fr3 + gv_acum_bsx.
+    lv_perc_gr    = gv_acum_gr  / lv_tot.
+    lv_perc_fr1   = gv_acum_fr1 / lv_tot.
+    lv_perc_fr3   = gv_acum_fr3 / lv_tot.
+    lv_perc_bsx   = gv_acum_bsx / lv_tot.
+
+    lv_vl_liq     = gv_vl_hsl   + <fs_acdoca>-hsl.
+    gv_vl_gr      = lv_vl_liq   * lv_perc_gr  .
+    gv_vl_fr1     = lv_vl_liq   * lv_perc_fr1 .
+    gv_vl_fr3     = lv_vl_liq   * lv_perc_fr3 .
+    gv_vl_bsx     = lv_vl_liq   * lv_perc_bsx .
+
+
+    gv_source     = 'L'.
+
+
+  ENDIF.
+
+
+ENDFORM.
+
+FORM get_blart_we_wrx_vas.
+
+*  WHEN 'WRX' OR 'BSV' OR 'PRD'.
+  IF <fs_acdoca>-ktosl = 'WRX'.
+
+    LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_data>)
+      WHERE belnr     = <fs_acdoca>-belnr
+        AND awitgrp   = <fs_acdoca>-awitgrp
+        AND type_rec  <> 'V'.
+
+
+      gv_vl_gr      = gv_vl_gr      + ( <fs_data>-gr    * -1 ).
+      gv_vl_gr_ic   = gv_vl_gr_ic   + ( <fs_data>-gr_ic * -1 ).
+
+*      IF gv_1stcur IS INITIAL AND gv_vl_gr_ic = 0 .
+      IF gv_1stcur IS INITIAL .
+        gv_vl_gr_ic = gv_vl_gr_ic   + ( <fs_data>-gr    * -1 ).
+      ENDIF.
+
+      gv_vl_fr1     = gv_vl_fr1     + ( <fs_data>-fr1   * -1 ).
+      gv_vl_fr3     = gv_vl_fr3     + ( <fs_data>-fr3   * -1 ).
+      gv_vl_bsx     = gv_vl_bsx     + ( <fs_data>-bsx   * -1 ).
+      gv_vl_ser     = gv_vl_ser     + ( <fs_data>-ser   * -1 ).
+
+
+    ENDLOOP.
+
+    gv_source   = 'V'.
+
+  ENDIF.
+
+ENDFORM.
+
+FORM get_blart_wi_bsx.
+
+  gv_vl_hsl     = <fs_acdoca>-hsl * gv_factor .
+
+  IF gv_rhcur = gv_rwcur .
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor .
+  ELSE.
+    gv_vl_wsl     = <fs_acdoca>-wsl * gv_factor_wsl .
+  ENDIF.
+
+  gv_vl_wrx     = <fs_acdoca>-hsl * gv_factor .
+  gv_vl_wrx_ic  = <fs_acdoca>-wsl * gv_factor .
+
+  gv_qt_msl     = <fs_acdoca>-msl   .
+  gv_qt_rmsl    = <fs_acdoca>-rmsl  .
+  gv_qt_lbkum   = <fs_acdoca>-lbkum .
+  gv_qt_mov     = <fs_acdoca>-msl   .
+
+  gv_source     = 'X'." get_blart_wi_bsx.
+
+ENDFORM.
+
+FORM get_bp.
+
+  DATA: lt_bp_sorted TYPE SORTED TABLE OF ty_bp
+                       WITH NON-UNIQUE KEY rbukrs belnr gjahr,
+        lt_bp_final  TYPE STANDARD TABLE OF ty_bp,
+        ls_bp_best   TYPE ty_bp.
+
+  CHECK gt_acdoca IS NOT INITIAL.
+
+  SELECT DISTINCT timestamp, rbukrs, belnr, gjahr, lifnr, kunnr
+   FROM acdoca
+   INTO TABLE @gt_bp
+    FOR ALL ENTRIES IN @gt_acdoca
+   WHERE rldnr       = '0L'
+
+     AND rbukrs      = @gt_acdoca-rbukrs
+     AND belnr       = @gt_acdoca-belnr
+     AND gjahr       = @gt_acdoca-gjahr
+     AND ( lifnr     <> ''
+     OR    kunnr     <> '' ).
+
+
+  DELETE gt_bp
+   WHERE lifnr = ''
+     AND kunnr = ''.
+
+
+  lt_bp_sorted = gt_bp.
+
+  DATA: lv_last_key TYPE string,
+        lv_curr_key TYPE string.
+
+  CLEAR lv_last_key.
+
+  LOOP AT lt_bp_sorted ASSIGNING FIELD-SYMBOL(<fs_bp>).
+
+    " Builds the concatenated key
+    lv_curr_key = |{ <fs_bp>-rbukrs }-{ <fs_bp>-belnr }-{ <fs_bp>-gjahr }|.
+
+    " Key changed? restart the group
+    IF lv_curr_key <> lv_last_key.
+
+      " If we already had a better one, save it at the end
+      IF ls_bp_best IS NOT INITIAL.
+        APPEND ls_bp_best TO lt_bp_final.
+      ENDIF.
+
+      CLEAR ls_bp_best.
+      lv_last_key = lv_curr_key.
+    ENDIF.
+
+
+    "------------------------
+    " Prioritization rule
+    "------------------------
+
+    " Case 1 → priority: does not start with 'V'
+    IF ( <fs_bp>-lifnr IS NOT INITIAL AND <fs_bp>-lifnr+0(1) <> 'V' )
+    OR ( <fs_bp>-kunnr IS NOT INITIAL AND <fs_bp>-kunnr+0(1) <> 'V' ).
+
+      ls_bp_best = <fs_bp>.
+      CONTINUE.   "this is already the best possible (no need to look further)
+    ENDIF.
+
+    " Case 2 → fallback: starts with 'V', only use if we haven't found a better one
+    IF ls_bp_best IS INITIAL.
+      ls_bp_best = <fs_bp>.
+    ENDIF.
+
+  ENDLOOP.
+
+  " Saves the last group
+  IF ls_bp_best IS NOT INITIAL.
+    APPEND ls_bp_best TO lt_bp_final.
+  ENDIF.
+
+
+  "------------------------------------------------------
+  " Replaces the original GT_BP, which now has only candidates
+  "------------------------------------------------------
+  gt_bp = lt_bp_final.
+
+
+ENDFORM.
+
+FORM get_data.
+
+  TYPES: ty_it_key TYPE char40.
+  RANGES r_it_key FOR <fs_acdoca>-it_key.
+
+
+  DATA lv_last_key TYPE ty_it_key.
+
+  CLEAR: r_it_key, lv_last_key.
+
+*  ***************************************************************************************************************************************
+
+  SELECT 'V', 'V', timestamp, rldnr, rbukrs, werks, poper, gjahr, fiscyearper, belnr, buzei, budat, matnr, blart, ktosl,
+         koart, lifnr, kunnr, racct, xreversing, hsl, wsl, msl, rmsl, rhcur, rwcur,  hpeinh, lbkum,
+         awitem, awitgrp, mlptyp, mlcateg, inv_mov_categ, awref, aworg
+   FROM acdoca
+   INTO TABLE @gt_vas
+   WHERE rldnr       = '0L'
+     AND acdoca~awitgrp     = acdoca~awitem
+     AND mlptyp      = 'BL'
+     AND blart       NOT IN @gt_blart_delete
+     AND rbukrs      IN @s_bukrs
+     AND matnr       IN @s_matnr
+     AND werks       IN @s_werks
+     AND fiscyearper IN @s_period.
+
+  DELETE gt_vas WHERE matnr  = ''  OR  werks  = ''.
+
+  SORT gt_vas BY werks matnr fiscyearper poper gjahr timestamp belnr buzei.
+
+  DATA(lt_acdoca_aux) = gt_vas[].
+
+  DELETE ADJACENT DUPLICATES FROM lt_acdoca_aux COMPARING werks matnr .
+
+
+  IF gt_vas IS NOT INITIAL.
+
+    SELECT DISTINCT werks, matnr
+    FROM acdoca
+    INTO TABLE @DATA(lt_las_aux)
+     FOR ALL ENTRIES IN @gt_vas
+    WHERE rldnr            = '0L'
+      AND awitgrp          = @gt_vas-awitgrp
+
+      AND acdoca~awitgrp   <> acdoca~awitem
+
+      AND rbukrs           = @gt_vas-rbukrs
+      AND belnr            = @gt_vas-belnr
+      AND gjahr            = @gt_vas-gjahr
+
+      AND mlptyp           = 'VL'
+
+      AND rbukrs      IN @s_bukrs
+      AND matnr       IN @s_matnr
+      AND werks       IN @s_werks
+      AND fiscyearper IN @s_period.
+
+    SORT lt_las_aux BY werks matnr.
+
+
+    SELECT DISTINCT werks, matnr, rbukrs, belnr, gjahr
+    FROM acdoca
+    INTO TABLE @DATA(lt_las_aux2)
+     FOR ALL ENTRIES IN @gt_vas
+    WHERE rldnr            = '0L'
+      AND awitgrp          = @gt_vas-awitgrp
+
+      AND rbukrs           = @gt_vas-rbukrs
+      AND belnr            = @gt_vas-belnr
+      AND gjahr            = @gt_vas-gjahr
+
+      AND acdoca~awitgrp   <> acdoca~awitem
+
+      AND mlptyp           = 'VL'
+
+      AND rbukrs      IN @s_bukrs
+      AND matnr       IN @s_matnr
+      AND werks       IN @s_werks
+      AND fiscyearper IN @s_period.
+
+
+    SORT lt_las_aux2 BY werks matnr rbukrs belnr gjahr.
+
+
+  ENDIF.
+
+
+  LOOP AT lt_acdoca_aux INTO DATA(gs_acdoca).
+
+    READ TABLE lt_las_aux
+    TRANSPORTING NO FIELDS
+    WITH KEY werks = gs_acdoca-werks
+             matnr = gs_acdoca-matnr.
+
+    IF sy-subrc IS INITIAL.
+      gs_result-type_rec    = 'L'.
+    ELSE.
+      gs_result-type_rec    = 'V'.
+    ENDIF.
+
+
+    gs_result-bukrs       = gs_acdoca-rbukrs.
+    gs_result-werks       = gs_acdoca-werks.
+    gs_result-matnr       = gs_acdoca-matnr.
+    gs_result-fiscyearper = gs_acdoca-fiscyearper.
+
+    APPEND gs_result TO gt_result.
+  ENDLOOP.
+
+  CLEAR lt_acdoca_aux.
+
+  CLEAR gt_vas[].
+
+
+  IF gt_result[] IS NOT INITIAL.
+
+    DATA(lt_result_aux) = gt_result[].
+
+    DELETE gt_result
+     WHERE type_rec = 'L'.
+
+    DELETE lt_result_aux
+     WHERE type_rec = 'V'.
+
+  ENDIF.
+
+
+  IF gt_result[] IS NOT INITIAL.
+
+    SELECT inv_mov_categ, inv_mov_categ, timestamp, rldnr, rbukrs, werks, poper, gjahr, fiscyearper, belnr, buzei, budat, matnr, blart, ktosl,
+           koart, lifnr, kunnr, racct, xreversing, hsl, wsl, msl, rmsl, rhcur, rwcur,  hpeinh, lbkum,
+           awitem, awitgrp, mlptyp, mlcateg, inv_mov_categ, awref, aworg
+     FROM acdoca
+     INTO TABLE @gt_vas
+      FOR ALL ENTRIES IN @gt_result
+     WHERE rldnr       = '0L'
+
+       AND matnr       = @gt_result-matnr
+       AND werks       = @gt_result-werks
+
+       AND rbukrs      IN @s_bukrs
+       AND matnr       IN @s_matnr
+       AND werks       IN @s_werks
+       AND fiscyearper IN @s_period.
+
+
+    CLEAR gt_result[].
+
+    DELETE gt_vas WHERE matnr  = ''  OR  werks  = ''.
+
+    DELETE gt_vas WHERE blart IN gt_blart_delete.
+
+    SORT gt_vas BY werks matnr fiscyearper poper gjahr timestamp belnr buzei.
+
+    lt_acdoca_aux[] = gt_vas[].
+
+    DELETE ADJACENT DUPLICATES FROM lt_acdoca_aux COMPARING werks matnr .
+
+    LOOP AT lt_acdoca_aux INTO gs_acdoca.
+      gs_result-type_rec    = 'V'.
+      gs_result-bukrs       = gs_acdoca-rbukrs.
+      gs_result-werks       = gs_acdoca-werks.
+      gs_result-matnr       = gs_acdoca-matnr.
+      gs_result-fiscyearper = gs_acdoca-fiscyearper.
+
+      APPEND gs_result TO gt_result.
+    ENDLOOP.
+
+
+    LOOP AT gt_vas ASSIGNING FIELD-SYMBOL(<fs_vasx>).
+      <fs_vasx>-type_rec = 'V'.
+    ENDLOOP.
+
+
+    APPEND LINES OF gt_vas TO gt_acdoca  .
+  ENDIF.
+
+
+
+  IF lt_result_aux[] IS NOT INITIAL.
+
+    SELECT inv_mov_categ, inv_mov_categ, timestamp, rldnr, rbukrs, werks, poper, gjahr, fiscyearper, belnr, buzei, budat, matnr, blart, ktosl,
+           koart, lifnr, kunnr, racct, xreversing, hsl, wsl, msl, rmsl, rhcur, rwcur,  hpeinh, lbkum,
+           awitem, awitgrp, mlptyp, mlcateg, inv_mov_categ, awref, aworg
+     FROM acdoca
+     INTO TABLE @gt_las
+      FOR ALL ENTRIES IN @lt_result_aux
+     WHERE rldnr       = '0L'
+
+       AND matnr       = @lt_result_aux-matnr
+       AND werks       = @lt_result_aux-werks
+
+       AND blart       NOT IN @gt_blart_delete
+
+       AND rbukrs      IN @s_bukrs
+       AND matnr       IN @s_matnr
+       AND werks       IN @s_werks
+       AND fiscyearper IN @s_period.
+
+
+    CLEAR lt_result_aux[].
+
+    DELETE gt_las WHERE matnr  = ''  OR  werks  = ''.
+
+*      DELETE gt_las WHERE blart IN gt_blart_delete.
+
+    SORT gt_las BY werks matnr fiscyearper poper gjahr timestamp belnr buzei.
+
+    lt_acdoca_aux[] = gt_las[].
+
+    DELETE ADJACENT DUPLICATES FROM lt_acdoca_aux COMPARING werks matnr .
+
+    LOOP AT lt_acdoca_aux INTO gs_acdoca.
+
+      gs_result-type_rec    = 'L'.
+      gs_result-bukrs       = gs_acdoca-rbukrs.
+      gs_result-werks       = gs_acdoca-werks.
+      gs_result-matnr       = gs_acdoca-matnr.
+      gs_result-fiscyearper = gs_acdoca-fiscyearper.
+
+      APPEND gs_result TO lt_result_aux.
+    ENDLOOP.
+
+
+    LOOP AT gt_las ASSIGNING FIELD-SYMBOL(<fs_las>).
+
+      READ TABLE lt_las_aux2
+      TRANSPORTING NO FIELDS
+      WITH KEY werks  = <fs_las>-werks
+               matnr  = <fs_las>-matnr
+               rbukrs = <fs_las>-rbukrs
+               belnr  = <fs_las>-belnr
+               gjahr  = <fs_las>-gjahr.
+
+      IF sy-subrc IS INITIAL.
+        <fs_las>-type_item = 'L'.
+      ELSE.
+        <fs_las>-type_item = 'I'.
+      ENDIF.
+
+      <fs_las>-type_rec = 'L'.
+
+    ENDLOOP.
+
+
+    APPEND LINES OF gt_las TO gt_acdoca  .
+  ENDIF.
+
+
+  APPEND LINES OF lt_result_aux TO gt_result.
+
+*  ***************************************************************************************************************************************
+
+
+  SELECT 'I', 'I', timestamp, rldnr, rbukrs, werks, poper, gjahr, fiscyearper, belnr, buzei, budat, matnr, blart, ktosl,
+          koart, lifnr, kunnr, racct, xreversing, hsl, wsl, msl, rmsl, rhcur, rwcur,  hpeinh, lbkum,
+          awitem, awitgrp, mlptyp, mlcateg, inv_mov_categ, awref, aworg
+    FROM acdoca
+    INTO TABLE @gt_item
+    WHERE rldnr       = '0L'
+      AND blart       NOT IN @gt_blart_delete
+      AND rbukrs      IN @s_bukrs
+      AND matnr       IN @s_matnr
+      AND werks       IN @s_werks
+      AND fiscyearper IN @s_period.
+
+  DELETE gt_item WHERE matnr  = ''  OR  werks  = ''.
+
+  SORT gt_item BY werks matnr fiscyearper poper gjahr timestamp belnr buzei.
+
+  LOOP AT gt_result ASSIGNING FIELD-SYMBOL(<ls_result>).
+    DELETE gt_item WHERE werks  = <ls_result>-werks
+                     AND matnr  = <ls_result>-matnr.
+  ENDLOOP.
+
+  lt_acdoca_aux[] = gt_item[].
+
+  DELETE ADJACENT DUPLICATES FROM lt_acdoca_aux COMPARING werks matnr .
+
+  LOOP AT lt_acdoca_aux INTO gs_acdoca.
+    gs_result-type_rec    = 'I'.
+    gs_result-bukrs       = gs_acdoca-rbukrs.
+    gs_result-werks       = gs_acdoca-werks.
+    gs_result-matnr       = gs_acdoca-matnr.
+    gs_result-fiscyearper = gs_acdoca-fiscyearper.
+
+    APPEND gs_result TO gt_result.
+  ENDLOOP.
+
+  CLEAR lt_acdoca_aux.
+
+  APPEND LINES OF gt_item TO gt_acdoca  .
+
+
+
+*  ***************************************************************************************************************************************
+  IF gt_vas[] IS NOT INITIAL.
+
+    SELECT DISTINCT rbukrs, werks, matnr, blart
+      FROM acdoca
+      INTO TABLE @DATA(lt_aux_vas)
+       FOR ALL ENTRIES IN @gt_vas
+     WHERE rldnr       = '0L'
+
+       AND rbukrs      IN @s_bukrs
+       AND werks       IN @s_werks
+       AND fiscyearper IN @s_period
+
+       AND matnr       <> @gt_vas-matnr
+*         AND awitem      = @gt_vas-awitem
+       AND awitgrp     = @gt_vas-awitgrp
+
+       AND rldnr       = @gt_vas-rldnr
+       AND rbukrs      = @gt_vas-rbukrs
+       AND gjahr       = @gt_vas-gjahr
+       AND belnr       = @gt_vas-belnr.
+
+    DELETE lt_aux_vas WHERE matnr   = ''  OR  werks  = ''.
+
+    DELETE lt_aux_vas WHERE blart   IN gt_blart_delete.
+
+    DELETE ADJACENT DUPLICATES FROM lt_aux_vas COMPARING werks matnr .
+
+*  *******************
+
+    IF lt_aux_vas[] IS NOT INITIAL.
+      SELECT
+             inv_mov_categ, inv_mov_categ, timestamp, rldnr, rbukrs, werks, poper, gjahr, fiscyearper, belnr, buzei, budat, matnr, blart, ktosl,
+             koart, lifnr, kunnr, racct, xreversing, hsl, wsl, msl, rmsl, rhcur, rwcur,  hpeinh, lbkum,
+             awitem, awitgrp, mlptyp, mlcateg, inv_mov_categ, awref, aworg
+        FROM acdoca
+        INTO TABLE @gt_aux
+         FOR ALL ENTRIES IN @lt_aux_vas
+       WHERE rldnr       = '0L'
+
+         AND matnr       = @lt_aux_vas-matnr
+         AND werks       = @lt_aux_vas-werks
+
+         AND rbukrs      IN @s_bukrs
+         AND werks       IN @s_werks
+         AND fiscyearper IN @s_period.
+
+
+      DELETE gt_aux WHERE matnr   = ''  OR  werks  = ''.
+
+      DELETE gt_aux WHERE blart   IN gt_blart_delete.
+
+      SORT gt_aux BY werks matnr fiscyearper poper gjahr timestamp belnr buzei.
+
+
+*  *******************
+
+      LOOP AT gt_aux ASSIGNING FIELD-SYMBOL(<fs_aux2>).
+        <fs_aux2>-it_key = <fs_aux2>-werks && '|' && <fs_aux2>-matnr.
+      ENDLOOP.
+
+      SORT gt_aux BY it_key.
+
+      " Excludes X candidates already classified as V, L or I -
+      " previously it only excluded against gt_item (I only), letting
+      " a material already confirmed as L (or V) slip through and get
+      " captured again by the X block, generating a duplicate (same
+      " document, two different blocks contributing the same physical row).
+      LOOP AT gt_result ASSIGNING FIELD-SYMBOL(<fs_result_dedup>).
+
+        APPEND VALUE #(
+          sign   = 'I'
+          option = 'EQ'
+          low    = <fs_result_dedup>-werks && '|' && <fs_result_dedup>-matnr
+        ) TO r_it_key.
+
+      ENDLOOP.
+
+
+
+      IF r_it_key[] IS NOT INITIAL.
+        DELETE gt_aux WHERE it_key IN r_it_key.
+      ENDIF.
+
+      lt_acdoca_aux[] = gt_aux[].
+
+*        DELETE ADJACENT DUPLICATES FROM lt_acdoca_aux COMPARING werks matnr .
+
+      LOOP AT lt_acdoca_aux INTO gs_acdoca.
+        gs_result-type_rec    = 'X'.
+        gs_result-bukrs       = gs_acdoca-rbukrs.
+        gs_result-werks       = gs_acdoca-werks.
+        gs_result-matnr       = gs_acdoca-matnr.
+        gs_result-fiscyearper = gs_acdoca-fiscyearper.
+
+        APPEND gs_result TO gt_result.
+      ENDLOOP.
+
+      CLEAR lt_acdoca_aux.
+
+
+      LOOP AT gt_aux ASSIGNING FIELD-SYMBOL(<fs_aux>).
+        <fs_aux>-type_rec = 'X'.
+      ENDLOOP.
+
+
+      APPEND LINES OF gt_aux TO gt_acdoca  .
+    ENDIF.
+
+  ENDIF.
+
+
+  CLEAR : gt_out[], gs_out_item, gs_out_per, gs_out_acum.
+
+  gt_acdoca_frl[] = gt_acdoca[].
+
+  DELETE gt_acdoca_frl
+  WHERE  ktosl <> 'FRL'.
+
+
+
+  DELETE ADJACENT DUPLICATES FROM gt_result COMPARING type_rec werks matnr fiscyearper  .
+
+****************************************************************************************************************************************
+* Populates BKLAS in GT_RESULT via a join with MBEW (valuation class per material/plant)
+* BKLAS is not a real ACDOCA field - so it cannot come from the SELECTs above.
+* GT_RESULT is already 1 row per bukrs/werks/matnr/fiscyearper/type_rec, so
+* this is a single bulk lookup per material, much lighter than populating it
+* row by row in GT_ACDOCA (which has 1 row per document).
+****************************************************************************************************************************************
+
+  IF gt_result IS NOT INITIAL.
+
+    TYPES: BEGIN OF ty_mbew_key_gd,
+             werks TYPE acdoca-werks,
+             matnr TYPE acdoca-matnr,
+           END OF ty_mbew_key_gd.
+
+    TYPES: ty_t_mbew_key_gd TYPE STANDARD TABLE OF ty_mbew_key_gd WITH EMPTY KEY.
+
+    DATA(lt_mbew_keys_gd) = VALUE ty_t_mbew_key_gd(
+      FOR ls_res_key IN gt_result ( werks = ls_res_key-werks matnr = ls_res_key-matnr ) ).
+
+    SORT lt_mbew_keys_gd BY werks matnr.
+    DELETE ADJACENT DUPLICATES FROM lt_mbew_keys_gd COMPARING werks matnr.
+
+    IF lt_mbew_keys_gd IS NOT INITIAL.
+
+      SELECT matnr, bwkey, bklas
+        FROM mbew
+        INTO TABLE @DATA(lt_mbew_gd)
+         FOR ALL ENTRIES IN @lt_mbew_keys_gd
+       WHERE matnr = @lt_mbew_keys_gd-matnr
+         AND bwkey = @lt_mbew_keys_gd-werks.
+
+      TYPES: BEGIN OF ty_mbew_lookup_gd,
+               werks TYPE acdoca-werks,
+               matnr TYPE acdoca-matnr,
+               bklas TYPE mbew-bklas,
+             END OF ty_mbew_lookup_gd.
+
+      DATA: lt_mbew_lookup_gd TYPE HASHED TABLE OF ty_mbew_lookup_gd
+                              WITH UNIQUE KEY werks matnr.
+
+      LOOP AT lt_mbew_gd INTO DATA(ls_mbew_gd).
+        INSERT VALUE #( werks = ls_mbew_gd-bwkey matnr = ls_mbew_gd-matnr bklas = ls_mbew_gd-bklas )
+          INTO TABLE lt_mbew_lookup_gd.
+      ENDLOOP.
+
+      LOOP AT gt_result ASSIGNING FIELD-SYMBOL(<fs_result_bklas>).
+
+        READ TABLE lt_mbew_lookup_gd INTO DATA(ls_mbew_lookup_gd)
+          WITH TABLE KEY werks = <fs_result_bklas>-werks
+                         matnr = <fs_result_bklas>-matnr.
+
+        IF sy-subrc = 0.
+          <fs_result_bklas>-bklas = ls_mbew_lookup_gd-bklas.
+        ENDIF.
+
+      ENDLOOP.
+
+    ENDIF.
+
+  ENDIF.
+
+ENDFORM.
+
+FORM get_data_avg.
+
+  CLEAR: gt_acdoca[], gt_vas_rel[].
+
+  " ---- Parte 1: primeira WE de cada material (V, X, I, L juntos) ----
+
+  TYPES: BEGIN OF ty_first_we_key,
+           rbukrs    TYPE acdoca-rbukrs,
+           werks     TYPE acdoca-werks,
+           matnr     TYPE acdoca-matnr,
+           timestamp TYPE acdoca-timestamp,
+         END OF ty_first_we_key.
+
+  DATA: lt_first_we TYPE STANDARD TABLE OF ty_first_we_key.
+
+  SELECT rbukrs, werks, matnr, MIN( timestamp ) AS timestamp
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_first_we
+    WHERE rldnr  = '0L'
+      AND blart  = 'WE'
+      AND rbukrs IN @s_bukrs
+      AND werks  IN @s_werks
+      AND matnr  IN @s_matnr
+    GROUP BY rbukrs, werks, matnr.
+
+  CHECK lt_first_we[] IS NOT INITIAL.
+
+  " ---- excludes materials already cached in Y0000CO_COGS_AVG ----
+  " gt_avg_excl is populated by build_allocation_reference before
+  " calling get_rateio (which calls this FORM). Applying it here,
+  " before the heavy SELECTs below, avoids reprocessing materials
+  " that already have a calculated reference - and avoids fetching the
+  " full history via get_data just to find this out and discard it
+  " (this was the second performance loss point identified).
+  IF gt_avg_excl[] IS NOT INITIAL.
+
+    DATA(lt_avg_excl_sorted) = gt_avg_excl.
+    SORT lt_avg_excl_sorted BY bukrs werks matnr.
+
+    LOOP AT lt_first_we INTO DATA(ls_fwe_chk).
+
+      READ TABLE lt_avg_excl_sorted TRANSPORTING NO FIELDS
+        WITH KEY bukrs = ls_fwe_chk-rbukrs
+                 werks = ls_fwe_chk-werks
+                 matnr = ls_fwe_chk-matnr
+        BINARY SEARCH.
+
+      IF sy-subrc = 0.
+        DELETE lt_first_we.
+      ENDIF.
+
+    ENDLOOP.
+
+    CHECK lt_first_we[] IS NOT INITIAL.
+
+  ENDIF.
+
+  " NOTE (UPDATED - used to be treated as a rare case, it wasn't):
+  " this SELECT filters by "timestamp = MIN(timestamp)" and can bring
+  " back more than one row per material when the WE document has
+  " multiple BUZEI for the same material - CONFIRMED in production via
+  " CKM3 (materials with 2x/3x value, quantity apparently correct).
+  SELECT rldnr, rbukrs, werks, poper, gjahr, fiscyearper, belnr, buzei, budat, matnr, blart, ktosl,
+         koart, lifnr, kunnr, racct, xreversing, hsl, wsl, msl, rmsl, rhcur, rwcur, hpeinh, lbkum,
+         awitem, awitgrp, mlptyp, mlcateg, inv_mov_categ, awref, aworg, timestamp
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @gt_acdoca
+    FOR ALL ENTRIES IN @lt_first_we
+    WHERE rldnr     = '0L'
+      AND rbukrs    = @lt_first_we-rbukrs
+      AND werks     = @lt_first_we-werks
+      AND matnr     = @lt_first_we-matnr
+      AND timestamp = @lt_first_we-timestamp
+      AND blart     = 'WE'.
+
+
+  SORT gt_acdoca BY rbukrs werks matnr ktosl buzei.
+  DELETE ADJACENT DUPLICATES FROM gt_acdoca COMPARING rbukrs werks matnr ktosl.
+
+  " assigns TYPE_REC by looking it up DIRECTLY in Y0000CO_COGS_CLS -
+  " same pattern used in reclassify_from_reference. Do NOT depend on
+  " gt_result here: reclassify_from_reference only populates
+  " gt_result/gt_acdoca when gv_delta_mode = abap_true (CHECK right at
+  " its start), which is not guaranteed in the Build Reference Data
+  " (_AVG) flow. Reading directly from the _CLS table makes
+  " get_data_avg independent of that flag and of the calling order
+  " relative to reclassify_from_reference.
+
+  TYPES: BEGIN OF ty_cls_lookup_avg,
+           bukrs    TYPE bukrs,
+           werks    TYPE werks_d,
+           matnr    TYPE matnr,
+           type_rec TYPE acdoca-inv_mov_categ,
+         END OF ty_cls_lookup_avg.
+
+  DATA: lt_cls_avg   TYPE STANDARD TABLE OF ty_cls_lookup_avg,
+        lt_scope_avg TYPE STANDARD TABLE OF ty_cls_lookup_avg.
+
+  " distinct bukrs/werks/matnr keys present in gt_acdoca, for the
+  " FOR ALL ENTRIES (gt_acdoca can have several rows per material,
+  " e.g. V + children with the same timestamp)
+  lt_scope_avg = VALUE #( FOR GROUPS <grp_avg> OF <fs_scope_avg> IN gt_acdoca
+                           GROUP BY ( bukrs = <fs_scope_avg>-rbukrs
+                                      werks = <fs_scope_avg>-werks
+                                      matnr = <fs_scope_avg>-matnr )
+                           ( bukrs = <grp_avg>-bukrs
+                             werks = <grp_avg>-werks
+                             matnr = <grp_avg>-matnr ) ).
+
+  IF lt_scope_avg[] IS NOT INITIAL.
+
+    SELECT bukrs, werks, matnr, type_rec
+      FROM y0000co_cogs_cls
+      INTO TABLE @lt_cls_avg
+      FOR ALL ENTRIES IN @lt_scope_avg
+      WHERE bukrs = @lt_scope_avg-bukrs
+        AND werks = @lt_scope_avg-werks
+        AND matnr = @lt_scope_avg-matnr.
+
+    SORT lt_cls_avg BY bukrs werks matnr.
+
+  ENDIF.
+
+  LOOP AT gt_acdoca ASSIGNING FIELD-SYMBOL(<fs_acdoca_avg>).
+
+    READ TABLE lt_cls_avg INTO DATA(ls_cls_avg)
+      WITH KEY bukrs = <fs_acdoca_avg>-rbukrs werks = <fs_acdoca_avg>-werks matnr = <fs_acdoca_avg>-matnr
+      BINARY SEARCH.
+
+    IF sy-subrc = 0.
+      <fs_acdoca_avg>-type_rec = ls_cls_avg-type_rec.
+    ENDIF.
+    " if sy-subrc <> 0: material still has no classification in _CLS.
+    " Unlike reclassify_from_reference, we do not remove the row nor
+    " generate an error WLI here - get_data_avg feeds the reference
+    " Build itself (_AVG), so in this specific flow a material without
+    " _CLS is still an expected situation (e.g. first load, or _CLS
+    " being built in the same run). The material simply doesn't end up
+    " with type_rec = 'V' below and doesn't enter gt_vas_rel -
+    " behavior equivalent to "unclassified" without aborting the
+    " entire Build.
+
+  ENDLOOP.
+
+  " ---- TYPE_ITEM ----
+  " Rule by family (extracted from the body of get_data):
+  "   V -> type_item = raw value of INV_MOV_CATEG (already comes in
+  "        the SELECT above, field inv_mov_categ of gt_acdoca)
+  "   I -> type_item = 'I' (literal, same as the SELECT 'I','I' of
+  "        gt_item in get_data)
+  "   L -> type_item = 'L' if the row's DOCUMENT (rbukrs+belnr+gjahr+
+  "        awitgrp) has a sibling row with mlptyp = 'VL' and
+  "        awitgrp <> awitem (same pattern as lt_las_aux2 in get_data);
+  "        otherwise 'I'. Since we are already restricted to the first
+  "        WE of each material, this check is a small SELECT, not the
+  "        full history.
+  "   X -> type_item = raw value of INV_MOV_CATEG, same behavior as
+  "        get_data (in practice it usually comes in blank, it is not
+  "        a forced value in the code)
+
+  TYPES: BEGIN OF ty_l_doc_key,
+           rbukrs  TYPE acdoca-rbukrs,
+           belnr   TYPE acdoca-belnr,
+           gjahr   TYPE acdoca-gjahr,
+           awitgrp TYPE acdoca-awitgrp,
+         END OF ty_l_doc_key.
+
+  DATA: lt_l_doc       TYPE STANDARD TABLE OF ty_l_doc_key,
+        lt_l_doc_match TYPE STANDARD TABLE OF ty_l_doc_key.
+
+  LOOP AT gt_acdoca INTO DATA(ls_l_scan) WHERE type_rec = 'L'.
+    APPEND VALUE #( rbukrs  = ls_l_scan-rbukrs
+                     belnr   = ls_l_scan-belnr
+                     gjahr   = ls_l_scan-gjahr
+                     awitgrp = ls_l_scan-awitgrp ) TO lt_l_doc.
+  ENDLOOP.
+
+  SORT lt_l_doc.
+  DELETE ADJACENT DUPLICATES FROM lt_l_doc COMPARING ALL FIELDS.
+
+  IF lt_l_doc[] IS NOT INITIAL.
+
+    SELECT DISTINCT rbukrs, belnr, gjahr, awitgrp
+      FROM acdoca
+      INTO CORRESPONDING FIELDS OF TABLE @lt_l_doc_match
+      FOR ALL ENTRIES IN @lt_l_doc
+      WHERE rldnr             = '0L'
+        AND mlptyp             = 'VL'
+        AND acdoca~awitgrp    <> acdoca~awitem
+        AND rbukrs              = @lt_l_doc-rbukrs
+        AND belnr                = @lt_l_doc-belnr
+        AND gjahr                = @lt_l_doc-gjahr
+        AND awitgrp              = @lt_l_doc-awitgrp.
+
+    SORT lt_l_doc_match BY rbukrs belnr gjahr awitgrp.
+
+  ENDIF.
+
+  LOOP AT gt_acdoca ASSIGNING FIELD-SYMBOL(<fs_type_item>).
+
+    CASE <fs_type_item>-type_rec.
+
+      WHEN 'V' OR 'X'.
+        <fs_type_item>-type_item = <fs_type_item>-inv_mov_categ.
+
+      WHEN 'I'.
+        <fs_type_item>-type_item = 'I'.
+
+      WHEN 'L'.
+        READ TABLE lt_l_doc_match TRANSPORTING NO FIELDS
+          WITH KEY rbukrs  = <fs_type_item>-rbukrs
+                    belnr   = <fs_type_item>-belnr
+                    gjahr   = <fs_type_item>-gjahr
+                    awitgrp = <fs_type_item>-awitgrp
+          BINARY SEARCH.
+
+        IF sy-subrc = 0.
+          <fs_type_item>-type_item = 'L'.
+        ELSE.
+          <fs_type_item>-type_item = 'I'.
+        ENDIF.
+
+    ENDCASE.
+
+  ENDLOOP.
+
+  " ---- gt_result ----
+  " Missing so far in this FORM - process_data (called by get_rateio
+  " right after get_data_avg) depends on gt_result being populated. In
+  " get_data it is built at several points throughout the FORM, one
+  " entry per bukrs/werks/matnr/fiscyearper/type_rec, with a DELETE
+  " ADJACENT DUPLICATES at the end. Since here we already have at most
+  " one row per material in gt_acdoca (first WE), building it is
+  " direct, without needing get_data's multiple intermediate steps.
+
+  CLEAR gt_result[].
+
+  LOOP AT gt_acdoca INTO DATA(ls_for_result).
+    APPEND VALUE #( bukrs       = ls_for_result-rbukrs
+                     werks       = ls_for_result-werks
+                     matnr       = ls_for_result-matnr
+                     fiscyearper = ls_for_result-fiscyearper
+                     type_rec    = ls_for_result-type_rec ) TO gt_result.
+  ENDLOOP.
+
+  SORT gt_result BY type_rec werks matnr fiscyearper.
+  DELETE ADJACENT DUPLICATES FROM gt_result COMPARING type_rec werks matnr fiscyearper.
+
+****************************************************************************************************************************************
+* Populates BKLAS in GT_RESULT via a join with MBEW - same block as GET_DATA.
+****************************************************************************************************************************************
+
+  IF gt_result IS NOT INITIAL.
+
+    TYPES: BEGIN OF ty_mbew_key_gda,
+             werks TYPE acdoca-werks,
+             matnr TYPE acdoca-matnr,
+           END OF ty_mbew_key_gda.
+
+    TYPES: ty_t_mbew_key_gda TYPE STANDARD TABLE OF ty_mbew_key_gda WITH EMPTY KEY.
+
+    DATA(lt_mbew_keys_gda) = VALUE ty_t_mbew_key_gda(
+      FOR ls_res_key_a IN gt_result ( werks = ls_res_key_a-werks matnr = ls_res_key_a-matnr ) ).
+
+    SORT lt_mbew_keys_gda BY werks matnr.
+    DELETE ADJACENT DUPLICATES FROM lt_mbew_keys_gda COMPARING werks matnr.
+
+    IF lt_mbew_keys_gda IS NOT INITIAL.
+
+      SELECT matnr, bwkey, bklas
+        FROM mbew
+        INTO TABLE @DATA(lt_mbew_gda)
+         FOR ALL ENTRIES IN @lt_mbew_keys_gda
+       WHERE matnr = @lt_mbew_keys_gda-matnr
+         AND bwkey = @lt_mbew_keys_gda-werks.
+
+      TYPES: BEGIN OF ty_mbew_lookup_gda,
+               werks TYPE acdoca-werks,
+               matnr TYPE acdoca-matnr,
+               bklas TYPE mbew-bklas,
+             END OF ty_mbew_lookup_gda.
+
+      DATA: lt_mbew_lookup_gda TYPE HASHED TABLE OF ty_mbew_lookup_gda
+                               WITH UNIQUE KEY werks matnr.
+
+      LOOP AT lt_mbew_gda INTO DATA(ls_mbew_gda).
+        INSERT VALUE #( werks = ls_mbew_gda-bwkey matnr = ls_mbew_gda-matnr bklas = ls_mbew_gda-bklas )
+          INTO TABLE lt_mbew_lookup_gda.
+      ENDLOOP.
+
+      LOOP AT gt_result ASSIGNING FIELD-SYMBOL(<fs_result_bklas_a>).
+
+        READ TABLE lt_mbew_lookup_gda INTO DATA(ls_mbew_lookup_gda)
+          WITH TABLE KEY werks = <fs_result_bklas_a>-werks
+                         matnr = <fs_result_bklas_a>-matnr.
+
+        IF sy-subrc = 0.
+          <fs_result_bklas_a>-bklas = ls_mbew_lookup_gda-bklas.
+        ENDIF.
+
+      ENDLOOP.
+
+    ENDIF.
+
+  ENDIF.
+
+  " ---- Part 2: PARENT (V) -> CHILDREN relationship (same document) ----
+  " same logic already validated earlier in get_data_ref (X detection) -
+  " builds gt_vas_rel directly, without needing to rebuild via the
+  " full history.
+
+  TYPES: BEGIN OF ty_vparent_doc,
+           bukrs   TYPE acdoca-rbukrs,
+           werks   TYPE acdoca-werks,
+           matnr   TYPE acdoca-matnr,
+           belnr   TYPE acdoca-belnr,
+           gjahr   TYPE acdoca-gjahr,
+           awitgrp TYPE acdoca-awitgrp,
+         END OF ty_vparent_doc.
+
+  DATA: lt_vparent_doc TYPE STANDARD TABLE OF ty_vparent_doc.
+
+  LOOP AT gt_acdoca INTO DATA(ls_vdoc) WHERE type_rec = 'V'.
+
+    APPEND VALUE ty_vparent_doc(
+      bukrs   = ls_vdoc-rbukrs
+      werks   = ls_vdoc-werks
+      matnr   = ls_vdoc-matnr
+      belnr   = ls_vdoc-belnr
+      gjahr   = ls_vdoc-gjahr
+      awitgrp = ls_vdoc-awitgrp
+    ) TO lt_vparent_doc.
+
+  ENDLOOP.
+
+  CHECK lt_vparent_doc[] IS NOT INITIAL.
+
+  TYPES: BEGIN OF ty_child_raw,
+           rbukrs  TYPE acdoca-rbukrs,
+           werks   TYPE acdoca-werks,
+           matnr   TYPE acdoca-matnr,
+           belnr   TYPE acdoca-belnr,
+           gjahr   TYPE acdoca-gjahr,
+           awitgrp TYPE acdoca-awitgrp,
+         END OF ty_child_raw.
+
+  DATA: lt_children TYPE STANDARD TABLE OF ty_child_raw.
+
+  SELECT DISTINCT rbukrs, werks, matnr, belnr, gjahr, awitgrp
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_children
+    FOR ALL ENTRIES IN @lt_vparent_doc
+    WHERE rldnr   = '0L'
+      AND rbukrs  = @lt_vparent_doc-bukrs
+      AND werks   IN @s_werks
+      AND matnr   <> @lt_vparent_doc-matnr
+      AND awitgrp = @lt_vparent_doc-awitgrp
+      AND gjahr   = @lt_vparent_doc-gjahr
+      AND belnr   = @lt_vparent_doc-belnr.
+
+  LOOP AT lt_vparent_doc INTO DATA(ls_pd).
+
+    LOOP AT lt_children INTO DATA(ls_child)
+         WHERE rbukrs  = ls_pd-bukrs
+           AND werks   = ls_pd-werks
+           AND belnr   = ls_pd-belnr
+           AND gjahr   = ls_pd-gjahr
+           AND awitgrp = ls_pd-awitgrp.
+
+      APPEND VALUE ty_vas_rel(
+        bukrs       = ls_pd-bukrs
+        werks       = ls_pd-werks
+        belnr       = ls_pd-belnr
+        gjahr       = ls_pd-gjahr
+        matnr_pai   = ls_pd-matnr
+        matnr_filho = ls_child-matnr
+      ) TO gt_vas_rel.
+
+    ENDLOOP.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+
+FORM get_data_ref.
+
+  CLEAR gt_result[].
+
+* -----------------------------------------------------------------------
+* Tipos auxiliares
+* -----------------------------------------------------------------------
+
+  TYPES:
+    BEGIN OF ty_ref_key,
+      rbukrs         TYPE acdoca-rbukrs,
+      werks          TYPE acdoca-werks,
+      matnr          TYPE acdoca-matnr,
+      belnr          TYPE acdoca-belnr,
+      gjahr          TYPE acdoca-gjahr,
+      awitgrp        TYPE acdoca-awitgrp,
+      awitem         TYPE acdoca-awitem,
+      mlptyp         TYPE acdoca-mlptyp,
+      blart          TYPE acdoca-blart,
+      is_x_exception TYPE abap_bool,
+    END OF ty_ref_key.
+
+  TYPES:
+    BEGIN OF ty_bkl_mat,
+      werks TYPE acdoca-werks,
+      matnr TYPE acdoca-matnr,
+    END OF ty_bkl_mat.
+
+  TYPES:
+    BEGIN OF ty_v_parent,
+      rbukrs  TYPE acdoca-rbukrs,
+      gjahr   TYPE acdoca-gjahr,
+      belnr   TYPE acdoca-belnr,
+      awitgrp TYPE acdoca-awitgrp,
+    END OF ty_v_parent.
+
+
+* -----------------------------------------------------------------------
+* Tabelas auxiliares
+* -----------------------------------------------------------------------
+
+  DATA:
+    lt_vas_cand    TYPE STANDARD TABLE OF ty_ref_key,
+    lt_vl_by_matnr TYPE STANDARD TABLE OF ty_ref_key,
+    lt_v_confirmed TYPE STANDARD TABLE OF ty_ref_key,
+    lt_l_confirmed TYPE STANDARD TABLE OF ty_ref_key,
+    lt_x_cand      TYPE STANDARD TABLE OF ty_ref_key,
+    lt_i_cand      TYPE STANDARD TABLE OF ty_ref_key.
+
+  DATA:
+    lt_bkl_mat  TYPE SORTED TABLE OF ty_bkl_mat
+               WITH UNIQUE KEY werks matnr,
+
+    lt_v_parent TYPE SORTED TABLE OF ty_v_parent
+                WITH UNIQUE KEY rbukrs gjahr belnr awitgrp.
+
+  DATA:
+    lv_bkl_active TYPE abap_bool.
+
+
+* =======================================================================
+* STEP 0
+* Checks whether the Y0000CO_COGS_BKL table is active.
+*
+* From here on, the flag is only used in STEP 8 (classification of I
+* vs X vs discard). It is NO LONGER used in the VAS discovery (STEP 1).
+* =======================================================================
+
+  CLEAR lv_bkl_active.
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_bkl
+    INTO @lv_bkl_active.
+
+  IF sy-subrc <> 0.
+    lv_bkl_active = abap_false.
+  ENDIF.
+
+
+  IF gv_ref = 'X'.
+    lv_bkl_active = abap_false.
+  ENDIF.
+
+* =======================================================================
+* STEP 1
+* Looks up VAS candidates.
+*
+* AWITGRP = AWITEM
+* MLPTYP  = BL
+*
+* FIXED: the query NO LONGER depends on LV_BKL_ACTIVE nor does it JOIN
+* with MBEW/Y0000CO_COGS_BKL. Previously, with the BKL active, a
+* material only became VAS if IT ITSELF had an authorized BKLAS - and
+* if it didn't, NONE of its children could become X (the exception
+* depends on LT_V_PARENT, fed only by recognized VAS), so legitimate
+* children were completely dropped, including in the CLS generated by
+* the build. Being VAS is a structural property of the document, not
+* a matter of BKLAS - BKLAS only decides what appears in isolation in
+* the output (I vs X vs discard), in STEP 8, further below.
+* =======================================================================
+
+  SELECT rbukrs,
+         werks,
+         matnr,
+         belnr,
+         gjahr,
+         awitgrp,
+         awitem,
+         mlptyp,
+         blart
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_vas_cand
+    WHERE rldnr              = '0L'
+      AND acdoca~awitgrp     = acdoca~awitem
+      AND mlptyp             = 'BL'
+      AND blart              NOT IN @gt_blart_delete
+      AND rbukrs             IN @s_bukrs
+      AND matnr              IN @s_matnr
+      AND werks              IN @s_werks
+      AND fiscyearper        IN @s_period.
+
+
+  DELETE lt_vas_cand
+    WHERE matnr = ''
+       OR werks = ''.
+
+
+* =======================================================================
+* STEP 2
+* Checks whether the candidate is V or L.
+*
+* If a related item with MLPTYP = VL exists:
+*   L
+*
+* Otherwise:
+*   V
+* =======================================================================
+
+  IF lt_vas_cand[] IS NOT INITIAL.
+
+    SELECT DISTINCT
+           werks,
+           matnr
+      FROM acdoca
+      INTO CORRESPONDING FIELDS OF TABLE @lt_vl_by_matnr
+      FOR ALL ENTRIES IN @lt_vas_cand
+      WHERE rldnr              = '0L'
+        AND acdoca~awitgrp     = @lt_vas_cand-awitgrp
+        AND acdoca~awitgrp     <> acdoca~awitem
+        AND rbukrs             = @lt_vas_cand-rbukrs
+        AND belnr              = @lt_vas_cand-belnr
+        AND gjahr              = @lt_vas_cand-gjahr
+        AND mlptyp             = 'VL'
+        AND rbukrs             IN @s_bukrs
+        AND matnr              IN @s_matnr
+        AND werks              IN @s_werks
+        AND fiscyearper        IN @s_period.
+
+
+    SORT lt_vl_by_matnr BY werks matnr.
+
+
+    SORT lt_vas_cand BY werks matnr.
+
+    DELETE ADJACENT DUPLICATES
+      FROM lt_vas_cand
+      COMPARING werks matnr.
+
+
+    LOOP AT lt_vas_cand INTO DATA(ls_vas).
+
+      READ TABLE lt_vl_by_matnr
+        TRANSPORTING NO FIELDS
+        WITH KEY werks = ls_vas-werks
+                 matnr = ls_vas-matnr
+        BINARY SEARCH.
+
+      IF sy-subrc = 0.
+
+        APPEND ls_vas TO lt_l_confirmed.
+
+      ELSE.
+
+        APPEND ls_vas TO lt_v_confirmed.
+
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDIF.
+
+
+* =======================================================================
+* STEP 3
+* Registers V and L.
+* =======================================================================
+
+  LOOP AT lt_v_confirmed INTO DATA(ls_v).
+
+    APPEND VALUE ty_result(
+      type_rec = 'V'
+      bukrs    = ls_v-rbukrs
+      werks    = ls_v-werks
+      matnr    = ls_v-matnr
+    ) TO gt_result.
+
+  ENDLOOP.
+
+
+  LOOP AT lt_l_confirmed INTO DATA(ls_l).
+
+    APPEND VALUE ty_result(
+      type_rec = 'L'
+      bukrs    = ls_l-rbukrs
+      werks    = ls_l-werks
+      matnr    = ls_l-matnr
+    ) TO gt_result.
+
+  ENDLOOP.
+
+
+* =======================================================================
+* STEP 4
+* Stores the documents of the confirmed V's.
+*
+* Only materials related to these documents can receive
+* the BKL exception and be classified as X.
+* =======================================================================
+
+  LOOP AT lt_v_confirmed INTO DATA(ls_v_parent).
+
+    INSERT VALUE #(
+      rbukrs  = ls_v_parent-rbukrs
+      gjahr   = ls_v_parent-gjahr
+      belnr   = ls_v_parent-belnr
+      awitgrp = ls_v_parent-awitgrp
+    ) INTO TABLE lt_v_parent.
+
+  ENDLOOP.
+
+
+* =======================================================================
+* STEP 5
+* Looks up the children of the confirmed V's.
+*
+* These are X candidates.
+*
+* The BKL rule is not applied here because the children may be needed
+* to calculate the VAS, even if their BKLAS is not in the table.
+* =======================================================================
+
+  IF lt_v_confirmed[] IS NOT INITIAL.
+
+    SELECT DISTINCT
+           rbukrs,
+           werks,
+           matnr,
+           belnr,
+           gjahr,
+           awitgrp,
+           awitem,
+           mlptyp,
+           blart
+      FROM acdoca
+      INTO CORRESPONDING FIELDS OF TABLE @lt_x_cand
+      FOR ALL ENTRIES IN @lt_v_confirmed
+      WHERE rldnr              = '0L'
+        AND rbukrs             IN @s_bukrs
+        AND werks              IN @s_werks
+        AND fiscyearper        IN @s_period
+        AND matnr              <> @lt_v_confirmed-matnr
+        AND awitgrp            = @lt_v_confirmed-awitgrp
+        AND rbukrs             = @lt_v_confirmed-rbukrs
+        AND gjahr              = @lt_v_confirmed-gjahr
+        AND belnr              = @lt_v_confirmed-belnr.
+
+
+    DELETE lt_x_cand
+      WHERE matnr = ''
+         OR werks = ''.
+
+    DELETE lt_x_cand
+      WHERE blart IN gt_blart_delete.
+
+  ENDIF.
+
+
+* =======================================================================
+* STEP 6
+* Looks up all materials selected by the user.
+*
+* Initially they are I candidates.
+* =======================================================================
+
+  SELECT DISTINCT
+         rbukrs,
+         werks,
+         matnr,
+         belnr,
+         gjahr,
+         awitgrp,
+         awitem,
+         mlptyp,
+         blart
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_i_cand
+    WHERE rldnr              = '0L'
+      AND blart              NOT IN @gt_blart_delete
+      AND rbukrs             IN @s_bukrs
+      AND matnr              IN @s_matnr
+      AND werks              IN @s_werks
+      AND fiscyearper        IN @s_period.
+
+
+  DELETE lt_i_cand
+    WHERE matnr = ''
+       OR werks = ''.
+
+
+* =======================================================================
+* STEP 7
+* Removes materials already classified as V or L.
+*
+* Priority:
+*
+* V / L
+* before
+* I
+* =======================================================================
+
+  LOOP AT gt_result INTO DATA(ls_known).
+
+    DELETE lt_i_cand
+      WHERE werks = ls_known-werks
+        AND matnr = ls_known-matnr.
+
+  ENDLOOP.
+
+
+* =======================================================================
+* STEP 8
+* Applies the BKL rule to the I candidates.
+*
+* BKL OK:
+*   stays I.
+*
+* BKL NOK + valid child of a V:
+*   is_x_exception = abap_true
+*
+* BKL NOK + not a child of a V:
+*   eliminate.
+*
+* This is THE, and the only, point where BKLAS decides a material's
+* fate - the discovery of VAS (STEP 1) and of X candidate children
+* (STEP 5) no longer depend on it.
+* =======================================================================
+
+  IF lv_bkl_active = abap_true
+     AND lt_i_cand[] IS NOT INITIAL.
+
+    SELECT DISTINCT
+           m~bwkey AS werks,
+           m~matnr
+      FROM mbew AS m
+
+      INNER JOIN y0000co_cogs_bkl AS b
+        ON b~bklas = m~bklas
+
+      INTO TABLE @DATA(lt_bkl_mat_db)
+
+      FOR ALL ENTRIES IN @lt_i_cand
+
+      WHERE m~bwkey = @lt_i_cand-werks
+        AND m~matnr = @lt_i_cand-matnr.
+
+
+    lt_bkl_mat =
+      CORRESPONDING #( lt_bkl_mat_db ).
+
+
+    LOOP AT lt_i_cand ASSIGNING FIELD-SYMBOL(<fs_i_bkl>).
+
+      CLEAR <fs_i_bkl>-is_x_exception.
+
+
+      READ TABLE lt_bkl_mat
+        TRANSPORTING NO FIELDS
+        WITH KEY werks = <fs_i_bkl>-werks
+                 matnr = <fs_i_bkl>-matnr.
+
+      IF sy-subrc = 0.
+
+        CONTINUE.
+
+      ENDIF.
+
+
+* -----------------------------------------------------------------------
+* Material is not in the BKL.
+*
+* Checks whether it belongs to the same document as a confirmed V.
+* -----------------------------------------------------------------------
+
+      READ TABLE lt_v_parent
+        TRANSPORTING NO FIELDS
+        WITH KEY rbukrs  = <fs_i_bkl>-rbukrs
+                 gjahr   = <fs_i_bkl>-gjahr
+                 belnr   = <fs_i_bkl>-belnr
+                 awitgrp = <fs_i_bkl>-awitgrp.
+
+      IF sy-subrc = 0.
+
+        <fs_i_bkl>-is_x_exception = abap_true.
+
+      ELSE.
+
+        DELETE lt_i_cand.
+
+      ENDIF.
+
+    ENDLOOP.
+
+  ENDIF.
+
+
+* =======================================================================
+* STEP 9
+* Registers the I's.
+*
+* Materials with is_x_exception do not go in as I.
+* =======================================================================
+
+  LOOP AT lt_i_cand INTO DATA(ls_i).
+
+    IF ls_i-is_x_exception = abap_true.
+      CONTINUE.
+    ENDIF.
+
+    APPEND VALUE ty_result(
+      type_rec = 'I'
+      bukrs    = ls_i-rbukrs
+      werks    = ls_i-werks
+      matnr    = ls_i-matnr
+    ) TO gt_result.
+
+  ENDLOOP.
+
+
+* =======================================================================
+* STEP 10
+* Registers the X's selected by the user, but that have no BKL.
+*
+* These materials remain only to allow the VAS calculation.
+* =======================================================================
+
+  LOOP AT lt_i_cand INTO DATA(ls_i_x).
+
+    CHECK ls_i_x-is_x_exception = abap_true.
+
+    APPEND VALUE ty_result(
+      type_rec = 'X'
+      bukrs    = ls_i_x-rbukrs
+      werks    = ls_i_x-werks
+      matnr    = ls_i_x-matnr
+    ) TO gt_result.
+
+  ENDLOOP.
+
+
+* =======================================================================
+* STEP 11
+* Registers the traditional X's.
+*
+* These are children of a V that were not classified as V, L or I.
+*
+* If the material already exists in the result, does not create X.
+* This preserves the priority:
+*
+* V / L / I
+* before
+* X
+* =======================================================================
+
+  SORT gt_result BY werks matnr.
+
+
+  LOOP AT lt_x_cand INTO DATA(ls_x).
+
+    READ TABLE gt_result
+      TRANSPORTING NO FIELDS
+      WITH KEY werks = ls_x-werks
+               matnr = ls_x-matnr
+      BINARY SEARCH.
+
+    IF sy-subrc <> 0.
+
+      APPEND VALUE ty_result(
+        type_rec = 'X'
+        bukrs    = ls_x-rbukrs
+        werks    = ls_x-werks
+        matnr    = ls_x-matnr
+      ) TO gt_result.
+
+    ENDIF.
+
+  ENDLOOP.
+
+
+* =======================================================================
+* PASSO 12
+* Limpeza final.
+* =======================================================================
+
+  SORT gt_result BY type_rec
+                    werks
+                    matnr.
+
+  DELETE ADJACENT DUPLICATES
+    FROM gt_result
+    COMPARING type_rec
+              werks
+              matnr.
+
+
+ENDFORM.
+
+
+FORM get_doc_type_description.
+
+  IF gt_blart[] IS INITIAL.
+
+    SELECT blart, ltext
+      INTO TABLE @gt_blart
+      FROM t003t
+      WHERE spras = 'E'.
+
+
+    SORT gt_blart BY blart.
+
+  ENDIF.
+
+ENDFORM.
+
+FORM get_factor.
+
+
+  SELECT SINGLE bukrs
+    INTO @gv_bukrs
+    FROM t001k
+   WHERE bwkey  = @gv_werks.
+
+
+  SELECT SINGLE waers
+    INTO @gv_curkey
+    FROM t001
+   WHERE bukrs  = @gv_bukrs.
+
+
+  SELECT SINGLE currdec
+    INTO @gv_currdec
+    FROM tcurx
+   WHERE currkey  = @gv_curkey.
+
+  IF sy-subrc IS NOT INITIAL.
+    gv_factor   = 1 .
+    gv_currdec  = 2 .
+
+  ELSE.
+
+    IF gv_currdec = 0 .
+      gv_factor = 100 .
+    ELSE.
+      gv_factor = 1 .
+    ENDIF.
+
+  ENDIF.
+
+  gv_factor_wsl = 1 .
+
+
+ENDFORM.
+
+FORM get_first_curr.
+
+  "--------------------------------------------------
+  " Tipos
+  "--------------------------------------------------
+  TYPES: BEGIN OF ty_acdoca_key,
+           werks TYPE acdoca-werks,
+           matnr TYPE acdoca-matnr,
+           rwcur TYPE acdoca-rwcur,
+         END OF ty_acdoca_key.
+
+
+  "--------------------------------------------------
+  " Dados
+  "--------------------------------------------------
+  DATA: gt_acdoca_filt TYPE STANDARD TABLE OF ty_acdoca,
+        gt_acdoca_hash TYPE HASHED TABLE OF ty_acdoca_key
+                       WITH UNIQUE KEY werks matnr,
+        gs_hash        TYPE ty_acdoca_key.
+
+  FIELD-SYMBOLS:
+    <fs_acdoca> TYPE ty_acdoca,
+    <fs_hash>   TYPE ty_acdoca_key,
+    <fs_result> TYPE ty_result.
+
+  IF gv_delta_mode = abap_true.
+
+    SELECT bukrs, werks, matnr, rkcur
+      FROM y0000co_cogs_cur
+      WHERE bukrs = @s_bukrs-low
+        AND werks = @s_werks-low
+      INTO CORRESPONDING FIELDS OF TABLE @gt_1stcur.
+
+    IF gt_1stcur[] IS NOT INITIAL.
+      RETURN.
+    ENDIF.
+
+  ENDIF.
+
+
+  "--------------------------------------------------
+  " 1) Copies and filters ACDOCA (a single time)
+  "--------------------------------------------------
+  gt_acdoca_filt = gt_acdoca.
+
+  DELETE gt_acdoca_filt
+    WHERE ( blart <> 'WE' AND blart <> 'WN' )
+       OR   mlptyp = 'VL'
+       OR   mlptyp = 'BL'
+       OR   mlptyp = ''.
+
+  "--------------------------------------------------
+  " 2) Sorts to guarantee the 'first record'
+  "--------------------------------------------------
+  SORT gt_acdoca_filt
+    BY werks matnr fiscyearper timestamp belnr buzei awitgrp awitem.
+
+  "--------------------------------------------------
+  " 3) Builds a HASHED TABLE with the first record
+  "    per WERKS + MATNR
+  "--------------------------------------------------
+  LOOP AT gt_acdoca_filt ASSIGNING <fs_acdoca>.
+
+    READ TABLE gt_acdoca_hash
+         WITH TABLE KEY werks = <fs_acdoca>-werks
+                        matnr = <fs_acdoca>-matnr
+         TRANSPORTING NO FIELDS.
+
+    IF sy-subrc <> 0.
+      CLEAR gs_hash.
+      gs_hash-werks = <fs_acdoca>-werks.
+      gs_hash-matnr = <fs_acdoca>-matnr.
+      gs_hash-rwcur = <fs_acdoca>-rwcur.
+
+      INSERT gs_hash INTO TABLE gt_acdoca_hash.
+    ENDIF.
+
+  ENDLOOP.
+
+  "--------------------------------------------------
+  " 4) Final LOOP - equivalent to the original code
+  "--------------------------------------------------
+  LOOP AT gt_result ASSIGNING <fs_result>.
+
+    CLEAR gv_1stcur.
+
+    READ TABLE gt_acdoca_hash ASSIGNING <fs_hash>
+         WITH TABLE KEY werks = <fs_result>-werks
+                        matnr = <fs_result>-matnr.
+
+    IF sy-subrc = 0.
+
+      gv_1stcur = <fs_hash>-rwcur.
+
+      CLEAR gs_1stcur.
+      gs_1stcur-werks = <fs_hash>-werks.
+      gs_1stcur-matnr = <fs_hash>-matnr.
+      gs_1stcur-rkcur = <fs_hash>-rwcur.
+
+      APPEND gs_1stcur TO gt_1stcur.
+
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+FORM get_gr_ic_rate.
+
+  DATA : ls_local_amt  TYPE acdoca-hsl,
+         lv_rate       TYPE ukurs,
+         lv_factor_f   TYPE ffact,
+         lv_factor_t   TYPE ffact,
+         lv_rate_final TYPE decfloat16.
+
+  IF gv_rwcur  <> gv_1stcur.
+
+    CALL FUNCTION 'READ_EXCHANGE_RATE'
+      EXPORTING
+        date             = gv_budat
+        foreign_currency = gv_1stcur
+        local_currency   = gv_rwcur
+        type_of_rate     = 'M'
+      IMPORTING
+        exchange_rate    = lv_rate
+        foreign_factor   = lv_factor_f
+        local_factor     = lv_factor_t
+      EXCEPTIONS
+        no_rate_found    = 1
+        no_factors_found = 2
+        overflow         = 3
+        zero_rate        = 4
+        OTHERS           = 5.
+
+    IF lv_rate IS NOT INITIAL.
+
+      lv_rate_final = lv_rate-kname * ( lv_factor_f / lv_factor_t ) .
+
+      IF lv_rate_final < 0.
+        lv_rate_final = lv_rate_final * -1.
+        gv_vl_gr_ic = gv_vl_gr_ic * lv_rate_final.
+      ELSE.
+        gv_vl_gr_ic = gv_vl_gr_ic / lv_rate_final.
+      ENDIF.
+
+    ENDIF.
+
+  ENDIF.
+
+
+
+ENDFORM.
+
+FORM get_period_bounds CHANGING p_low  TYPE jahrper
+                                 p_high TYPE jahrper.
+
+  CLEAR: p_low, p_high.
+
+  LOOP AT s_period INTO DATA(ls_period).
+
+    DATA(lv_line_high) = COND jahrper(
+      WHEN ls_period-option = 'BT' AND ls_period-high IS NOT INITIAL
+      THEN ls_period-high
+      ELSE ls_period-low
+    ).
+
+    IF p_low IS INITIAL OR ls_period-low < p_low.
+      p_low = ls_period-low.
+    ENDIF.
+
+    IF p_high IS INITIAL OR lv_line_high > p_high.
+      p_high = lv_line_high.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+FORM get_rateio.
+
+  IF gv_reference_mode = abap_true.
+    " Build Reference Data (_AVG): only needs the first WE of each
+    " material - get_data_avg was designed specifically for this
+    " context. It does its own CLEAR gt_acdoca[] at the start.
+    PERFORM get_data_avg.
+
+  ELSEIF gt_acdoca[] IS INITIAL.
+    " Regular Save, but gt_acdoca hasn't been loaded yet by the
+    " caller (e.g. execute_save_legacy, which does not preload before
+    " calling get_rateio) - fetches it now with get_data (full period
+    " history).
+    PERFORM get_data.
+
+  ENDIF.
+
+  " IMPORTANT NOTE: if gv_reference_mode = abap_false AND gt_acdoca
+  " was already populated (e.g. process_save_plant, which calls
+  " get_data at the start of its own FORM before reaching here), we do
+  " NOT call get_data again. get_data does not do an internal CLEAR
+  " gt_acdoca[] - it only APPENDS results. Calling it again without
+  " clearing duplicated every row (confirmed: 864 records loaded at
+  " the start of process_save_plant + another 864 on entering here =
+  " 2x/3x values in CKM3, quantity "looking" correct). This bug was
+  " introduced by my earlier fix to this FORM, which always called
+  " get_data in the "else" branch without checking whether data had
+  " already been loaded.
+
+  IF gt_acdoca[] IS NOT INITIAL.
+
+*   Inicio 26.08
+
+    DATA(gt_acdoca_aux) = gt_acdoca[].
+
+
+    DELETE gt_acdoca
+     WHERE blart <> 'WE'.
+
+    SORT gt_acdoca BY rbukrs werks matnr timestamp .
+
+    DELETE ADJACENT DUPLICATES FROM gt_acdoca COMPARING rbukrs werks matnr .
+
+
+    DATA lt_rateio TYPE STANDARD TABLE OF ty_acdoca.
+
+    TYPES: BEGIN OF ty_key,
+             rbukrs TYPE acdoca-rbukrs,
+             belnr  TYPE acdoca-belnr,
+             gjahr  TYPE acdoca-gjahr,
+           END OF ty_key.
+
+    DATA gt_key_hash TYPE HASHED TABLE OF ty_key
+                     WITH UNIQUE KEY rbukrs belnr gjahr.
+
+
+    LOOP AT gt_acdoca ASSIGNING FIELD-SYMBOL(<fs_ac>).
+      INSERT VALUE ty_key(
+        rbukrs = <fs_ac>-rbukrs
+        belnr  = <fs_ac>-belnr
+        gjahr  = <fs_ac>-gjahr
+      ) INTO TABLE gt_key_hash.
+    ENDLOOP.
+
+
+
+    LOOP AT gt_acdoca_aux ASSIGNING FIELD-SYMBOL(<fs_aux>).
+
+      READ TABLE gt_key_hash
+           WITH TABLE KEY
+             rbukrs = <fs_aux>-rbukrs
+             belnr  = <fs_aux>-belnr
+             gjahr  = <fs_aux>-gjahr
+           TRANSPORTING NO FIELDS.
+
+      IF sy-subrc = 0.
+        APPEND <fs_aux> TO lt_rateio.
+      ENDIF.
+
+    ENDLOOP.
+
+
+
+    IF lt_rateio IS NOT INITIAL.
+      gt_acdoca = lt_rateio.
+    ENDIF.
+
+* fim 26.08
+
+
+* Set rateio mode
+    gv_avg = 'X'.
+
+* Process Items to feed VAS
+    gv_type_rec  = 'X'.
+    PERFORM process_data.
+
+*  Process Items
+    gv_type_rec  = 'I'.
+    PERFORM process_data.
+
+*  Process LAS
+    gv_type_rec  = 'L'.
+    PERFORM process_data.
+
+* Process VAS
+    gv_type_rec  = 'V'.
+    PERFORM process_data.
+
+    gv_avg = ''.
+  ENDIF.
+
+* Ini 26.08
+  CLEAR : gt_acdoca , gt_acdoca[].
+
+  gt_acdoca[] = gt_acdoca_aux[].
+
+
+  FIELD-SYMBOLS: <fs_line> TYPE ty_acdoca.
+
+  DATA: lv_key       TYPE string,
+        lv_prev_key  TYPE string,
+        lv_matnr_pai TYPE acdoca-matnr.
+
+  SORT gt_acdoca BY rbukrs belnr gjahr werks type_rec.
+
+  LOOP AT gt_acdoca ASSIGNING <fs_line>.
+
+    " Chave do documento
+    CONCATENATE <fs_line>-rbukrs <fs_line>-belnr <fs_line>-gjahr INTO lv_key.
+
+    " Mudou o documento → zera o pai
+    IF lv_key <> lv_prev_key.
+      CLEAR lv_matnr_pai.
+      lv_prev_key = lv_key.
+    ENDIF.
+
+    " If a PARENT was found
+    IF <fs_line>-type_rec = 'V'.
+      lv_matnr_pai = <fs_line>-matnr.
+      CONTINUE.
+    ENDIF.
+
+    " A CHILD only counts if a PARENT exists in the same document
+    IF ( <fs_line>-type_rec = 'X' OR <fs_line>-type_rec = 'I' )
+       AND lv_matnr_pai IS NOT INITIAL.
+
+      CLEAR gs_vas_rel.
+      gs_vas_rel-bukrs      = <fs_line>-rbukrs.
+      gs_vas_rel-belnr      = <fs_line>-belnr.
+      gs_vas_rel-gjahr      = <fs_line>-gjahr.
+      gs_vas_rel-werks      = <fs_line>-werks.
+      gs_vas_rel-matnr_pai  = lv_matnr_pai.
+      gs_vas_rel-matnr_filho = <fs_line>-matnr.
+
+      APPEND gs_vas_rel TO gt_vas_rel.
+
+    ENDIF.
+
+  ENDLOOP.
+
+* Fim 26.08
+
+  PERFORM get_rateio_vas.
+
+  PERFORM persist_vas_family.
+
+  IF gv_delta_mode = abap_true AND gv_reference_mode = abap_true.
+    PERFORM save_allocation_cache.
+  ENDIF.
+
+  CLEAR gv_ck_change_per.
+  CLEAR gv_ck_change_item.
+
+ENDFORM.
+
+FORM get_rateio_vas.
+
+  DATA: gt_vas_rel_dist TYPE SORTED TABLE OF ty_vas_rel
+                          WITH UNIQUE KEY bukrs werks matnr_pai matnr_filho,
+        gs_vas_rel_dist TYPE ty_vas_rel.
+
+  LOOP AT gt_vas_rel ASSIGNING FIELD-SYMBOL(<fs_rel>).
+
+    CLEAR gs_vas_rel_dist.
+
+    gs_vas_rel_dist-bukrs       = <fs_rel>-bukrs.
+    gs_vas_rel_dist-werks       = <fs_rel>-werks.
+    gs_vas_rel_dist-matnr_pai   = <fs_rel>-matnr_pai.
+    gs_vas_rel_dist-matnr_filho = <fs_rel>-matnr_filho.
+
+    "INSERT into a SORTED table automatically eliminates duplicates
+    INSERT gs_vas_rel_dist INTO TABLE gt_vas_rel_dist.
+
+  ENDLOOP.
+
+  "Replace the old table with the distinct version
+  gt_vas_rel = gt_vas_rel_dist.
+
+  DATA:
+    lv_total      TYPE ty_num,
+    lv_dif        TYPE ty_num,
+    lv_tmp_total  TYPE ty_num,
+    lv_vl_gr_sum  TYPE ty_num,
+    lv_vl_fr1_sum TYPE ty_num,
+    lv_vl_fr3_sum TYPE ty_num,
+    lv_vl_bsx_sum TYPE ty_num,
+    lv_vl_ser_sum TYPE ty_num.
+
+  " reset sums
+  lv_vl_gr_sum  = 0.
+  lv_vl_fr1_sum = 0.
+  lv_vl_fr3_sum = 0.
+  lv_vl_bsx_sum = 0.
+  lv_vl_ser_sum = 0.
+
+  " --- Preferable to use gt_vas_rel (PARENT -> CHILDREN) if already built.
+  " --- If it doesn't exist, you can scan gt_acdoca looking for children of the same document.
+  LOOP AT gt_vas_rel ASSIGNING <fs_rel>
+       WHERE bukrs = gv_bukrs
+         AND werks = gv_werks "belnr = gv_belnr
+*             AND gjahr = gv_gjahr
+         AND matnr_pai = gv_matnr.
+
+    " For each child, read gt_avg (adjust field names to match your structure)
+    READ TABLE gt_avg ASSIGNING FIELD-SYMBOL(<fs_avg>)
+         WITH KEY bukrs = <fs_rel>-bukrs
+                  werks = <fs_rel>-werks
+                  matnr = <fs_rel>-matnr_filho. " matnr filho
+
+    IF sy-subrc = 0.
+      " assuming gt_avg has fields vl_per_gr, vl_per_fr1, vl_per_fr3, vl_per_bsx, vl_per_ser
+      lv_vl_gr_sum  = lv_vl_gr_sum  + <fs_avg>-gr.
+      lv_vl_fr1_sum = lv_vl_fr1_sum + <fs_avg>-fr1.
+      lv_vl_fr3_sum = lv_vl_fr3_sum + <fs_avg>-fr3.
+      lv_vl_bsx_sum = lv_vl_bsx_sum + <fs_avg>-bsx.
+      lv_vl_ser_sum = lv_vl_ser_sum + <fs_avg>-ser.
+    ENDIF.
+
+  ENDLOOP.
+
+  " If no children were found (or no child has a record in gt_avg) -> ignore
+  lv_total = lv_vl_gr_sum + lv_vl_fr1_sum + lv_vl_fr3_sum + lv_vl_bsx_sum + lv_vl_ser_sum.
+
+  IF lv_total = 0.
+    " No values to build the PARENT - keeps the flag without creating an avg
+    gv_avg_ck = ''. " or keep it as it was in your flow
+    " the append can be skipped
+  ELSE.
+    " builds gs_avg from the aggregated sums
+    CLEAR gs_avg.
+
+    gs_avg-type     = gv_type.  " <fs_acdoca>-type_item.
+    gs_avg-type_rec = gv_type_rec. "<fs_acdoca>-type_rec.
+    gs_avg-bukrs    = gv_bukrs.
+    gs_avg-werks    = gv_werks.
+    gs_avg-matnr    = gv_matnr.
+
+*        " calculates proportions
+    gs_avg-gr  = lv_vl_gr_sum  / lv_total.
+    gs_avg-fr1 = lv_vl_fr1_sum / lv_total.
+    gs_avg-fr3 = lv_vl_fr3_sum / lv_total.
+    gs_avg-bsx = lv_vl_bsx_sum / lv_total.
+    gs_avg-ser = lv_vl_ser_sum / lv_total.
+
+    " difference adjustment (due to rounding) so it adds up to 1
+    lv_tmp_total = gs_avg-gr + gs_avg-fr1 + gs_avg-fr3 + gs_avg-bsx + gs_avg-ser.
+    lv_dif = 1 - lv_tmp_total.
+    gs_avg-gr = gs_avg-gr + lv_dif.
+
+    APPEND gs_avg TO gt_avg.
+
+  ENDIF.
+
+ENDFORM.
+
+FORM initialize_accumulated_var.
+
+  DATA: lv_found TYPE abap_bool.
+
+  CLEAR lv_found.
+
+  IF gv_delta_mode = abap_true.
+    PERFORM load_opening_balance
+      USING    <fs_result>-bukrs <fs_result>-werks <fs_result>-matnr s_period-low
+      CHANGING lv_found.
+  ENDIF.
+
+  IF lv_found = abap_false.
+    PERFORM clear_var_accumulated.
+  ENDIF.
+
+ENDFORM.
+
+FORM load_opening_balance
+  USING    p_bukrs  TYPE bukrs
+           p_werks  TYPE werks_d
+           p_matnr  TYPE matnr
+           p_period TYPE jahrper
+  CHANGING p_found  TYPE abap_bool.
+
+  DATA: lt_balance TYPE STANDARD TABLE OF y0000co_cogs_bal,
+        ls_balance TYPE y0000co_cogs_bal.
+
+  CLEAR p_found.
+
+  SELECT *
+    FROM y0000co_cogs_bal
+    INTO TABLE @lt_balance
+    UP TO 1 ROWS
+    WHERE bukrs       = @p_bukrs
+      AND werks       = @p_werks
+      AND matnr       = @p_matnr
+      AND fiscyearper < @p_period
+    ORDER BY fiscyearper DESCENDING.
+
+  READ TABLE lt_balance INTO ls_balance INDEX 1.
+
+  IF sy-subrc = 0.
+
+    gv_acum_gr      = ls_balance-ac_wrx.
+    gv_acum_gr_ic   = ls_balance-ac_wrx_ic.
+    gv_acum_fr1     = ls_balance-ac_fr1.
+    gv_acum_fr3     = ls_balance-ac_fr3.
+    gv_acum_bsx     = ls_balance-ac_bsx.
+    gv_acum_ser     = ls_balance-ac_ser.
+    gv_acum_tot     = ls_balance-ac_tot.
+    gv_qt_acum      = ls_balance-tot_qtty.
+
+    gv_qt_ini_per   = ls_balance-tot_qtty.
+
+    gv_qt_hpeinh    = ls_balance-qt_hpeinh.
+
+    gv_percent_gr   = ls_balance-percent_gr.
+    gv_percent_fr1  = ls_balance-percent_fr1.
+    gv_percent_fr3  = ls_balance-percent_fr3.
+    gv_percent_bsx  = ls_balance-percent_bsx.
+    gv_percent_ser  = ls_balance-percent_ser.
+
+    gv_vl_price     = ls_balance-vl_price.
+    gv_vl_price_per = ls_balance-vl_price_per.
+
+    p_found = abap_true.
+
+  ENDIF.
+
+ENDFORM.
+
+FORM log_debug_point USING p_desc TYPE char60.
+
+  TYPES: BEGIN OF ty_varmap,
+           varname   TYPE char30,
+           fieldname TYPE char30,
+         END OF ty_varmap.
+
+  DATA: lt_varmap TYPE STANDARD TABLE OF ty_varmap.
+
+  CHECK gv_dbgsav = 'X'.
+  CHECK gv_avg IS INITIAL.
+
+  IF gv_dbgall <> 'X'.
+
+    IF gv_display_from IS NOT INITIAL AND gv_fiscyearper < gv_display_from.
+      RETURN.
+    ENDIF.
+
+    IF gv_display_to IS NOT INITIAL AND gv_fiscyearper > gv_display_to.
+      RETURN.
+    ENDIF.
+
+  ENDIF.
+
+  gv_dbg_seq = gv_dbg_seq + 1.
+
+  DATA: ls_dbg TYPE y0000co_cogs_dbg.
+
+  CLEAR ls_dbg.
+
+  GET TIME STAMP FIELD ls_dbg-dbg_ts.
+
+  ls_dbg-seq         = gv_dbg_seq.
+  ls_dbg-description = p_desc.
+  ls_dbg-created_by  = sy-uname.
+  ls_dbg-bukrs       = gv_bukrs.
+  ls_dbg-werks       = gv_werks.
+  ls_dbg-matnr       = gv_matnr.
+  ls_dbg-belnr       = gv_belnr.
+  ls_dbg-buzei       = <fs_acdoca>-buzei.
+
+  ls_dbg-type_item   = <fs_acdoca>-type_item.
+  ls_dbg-blart       = <fs_acdoca>-blart.   " gv_blart.
+  ls_dbg-ktosl       = <fs_acdoca>-ktosl.   " gv_ktosl.
+  ls_dbg-awitem      = <fs_acdoca>-awitem.  " gv_awitem.
+  ls_dbg-awitgrp     = <fs_acdoca>-awitgrp. " gv_awitgrp.
+  ls_dbg-mlptyp      = <fs_acdoca>-mlptyp.  " gv_mlptyp.
+
+  lt_varmap = VALUE #(
+
+    ( varname = 'GV_FACTOR'          fieldname = 'FACTOR' )
+    ( varname = 'GV_SOURCE'          fieldname = 'SOURCE' )
+    ( varname = 'GV_FACTOR_F'        fieldname = 'FACTOR_F' )
+    ( varname = 'GV_FACTOR_T'        fieldname = 'FACTOR_T' )
+    ( varname = 'GV_RATE_FINAL'      fieldname = 'RATE_FINAL' )
+    ( varname = 'GV_VALUE'           fieldname = 'VALUE' )
+    ( varname = 'GV_FISCYEARPER'     fieldname = 'FISCYEARPER' )
+    ( varname = 'GV_TYPE_REC'        fieldname = 'TYPE_REC' )
+    ( varname = 'GV_TYPE'            fieldname = 'TYPE' )
+    ( varname = 'GV_VL_GR'           fieldname = 'VL_GR' )
+    ( varname = 'GV_VL_GR_IC'        fieldname = 'VL_GR_IC' )
+    ( varname = 'GV_VL_WRX'          fieldname = 'VL_WRX' )
+    ( varname = 'GV_VL_WRX_IC'       fieldname = 'VL_WRX_IC' )
+    ( varname = 'GV_VL_BSV'          fieldname = 'VL_BSV' )
+    ( varname = 'GV_VL_BSV_IC'       fieldname = 'VL_BSV_IC' )
+    ( varname = 'GV_VL_PRD'          fieldname = 'VL_PRD' )
+    ( varname = 'GV_VL_PRD_IC'       fieldname = 'VL_PRD_IC' )
+    ( varname = 'GV_VL_FR1'          fieldname = 'VL_FR1' )
+    ( varname = 'GV_VL_FR3'          fieldname = 'VL_FR3' )
+    ( varname = 'GV_VL_BSX'          fieldname = 'VL_BSX' )
+    ( varname = 'GV_VL_SER'          fieldname = 'VL_SER' )
+    ( varname = 'GV_VL_SER_IC'       fieldname = 'VL_SER_IC' )
+    ( varname = 'GV_VL_HSL'          fieldname = 'VL_HSL' )
+    ( varname = 'GV_VL_WSL'          fieldname = 'VL_WSL' )
+    ( varname = 'GV_VL_ICP'          fieldname = 'VL_ICP' )
+    ( varname = 'GV_VL_UN_ICP'       fieldname = 'VL_UN_ICP' )
+    ( varname = 'GV_VL_FX'           fieldname = 'VL_FX' )
+    ( varname = 'GV_VL_HSL_PER'      fieldname = 'VL_HSL_PER' )
+    ( varname = 'GV_VL_PRICE'        fieldname = 'VL_PRICE' )
+    ( varname = 'GV_VL_PRICE_PER'    fieldname = 'VL_PRICE_PER' )
+    ( varname = 'GV_VL_PU_GR'        fieldname = 'VL_PU_GR' )
+    ( varname = 'GV_VL_PU_FR1'       fieldname = 'VL_PU_FR1' )
+    ( varname = 'GV_VL_PU_FR3'       fieldname = 'VL_PU_FR3' )
+    ( varname = 'GV_VL_PU_BSX'       fieldname = 'VL_PU_BSX' )
+    ( varname = 'GV_VL_PU_SER'       fieldname = 'VL_PU_SER' )
+    ( varname = 'GV_VL_PER_SUM'      fieldname = 'VL_PER_SUM' )
+    ( varname = 'GV_VL_PU_TOT'       fieldname = 'VL_PU_TOT' )
+    ( varname = 'GV_VL_PER_GR'       fieldname = 'VL_PER_GR' )
+    ( varname = 'GV_VL_PER_FR1'      fieldname = 'VL_PER_FR1' )
+    ( varname = 'GV_VL_PER_FR3'      fieldname = 'VL_PER_FR3' )
+    ( varname = 'GV_VL_PER_BSX'      fieldname = 'VL_PER_BSX' )
+    ( varname = 'GV_VL_PER_SER'      fieldname = 'VL_PER_SER' )
+    ( varname = 'GV_QT_MSL'          fieldname = 'QT_MSL' )
+    ( varname = 'GV_QT_RMSL'         fieldname = 'QT_RMSL' )
+    ( varname = 'GV_QT_LBKUM'        fieldname = 'QT_LBKUM' )
+    ( varname = 'GV_QT_MOV'          fieldname = 'QT_MOV' )
+    ( varname = 'GV_QT_PER'          fieldname = 'QT_PER' )
+    ( varname = 'GV_QT_ACUM'         fieldname = 'QT_ACUM' )
+    ( varname = 'GV_QT_INI_PER'      fieldname = 'QT_INI_PER' )
+    ( varname = 'GV_QT_HPEINH'       fieldname = 'QT_HPEINH' )
+    ( varname = 'GV_PER_GR'          fieldname = 'PER_GR' )
+    ( varname = 'GV_PER_GR_IC'       fieldname = 'PER_GR_IC' )
+    ( varname = 'GV_PER_FR1'         fieldname = 'PER_FR1' )
+    ( varname = 'GV_PER_FR3'         fieldname = 'PER_FR3' )
+    ( varname = 'GV_PER_BSX'         fieldname = 'PER_BSX' )
+    ( varname = 'GV_PER_SER'         fieldname = 'PER_SER' )
+    ( varname = 'GV_ACUM_GR'         fieldname = 'ACUM_GR' )
+    ( varname = 'GV_ACUM_GR_IC'      fieldname = 'ACUM_GR_IC' )
+    ( varname = 'GV_ACUM_FR1'        fieldname = 'ACUM_FR1' )
+    ( varname = 'GV_ACUM_FR3'        fieldname = 'ACUM_FR3' )
+    ( varname = 'GV_ACUM_BSX'        fieldname = 'ACUM_BSX' )
+    ( varname = 'GV_ACUM_SER'        fieldname = 'ACUM_SER' )
+    ( varname = 'GV_ACUM_TOT'        fieldname = 'ACUM_TOT' )
+    ( varname = 'GV_PERCENT_GR'      fieldname = 'PERCENT_GR' )
+    ( varname = 'GV_PERCENT_FR1'     fieldname = 'PERCENT_FR1' )
+    ( varname = 'GV_PERCENT_FR3'     fieldname = 'PERCENT_FR3' )
+    ( varname = 'GV_PERCENT_BSX'     fieldname = 'PERCENT_BSX' )
+    ( varname = 'GV_PERCENT_SER'     fieldname = 'PERCENT_SER' )
+    ( varname = 'GV_CK_CHANGE_ITEM'  fieldname = 'CK_CHANGE_ITEM' )
+    ( varname = 'GV_CK_CHANGE_PER'   fieldname = 'CK_CHANGE_PER' )
+    ( varname = 'GV_CK_CHANGE_ACUM'  fieldname = 'CK_CHANGE_ACUM' )
+    ( varname = 'GV_CK_WL'           fieldname = 'CK_WL' )
+    ( varname = 'GV_AVG'             fieldname = 'AVG' )
+    ( varname = 'GV_AVG_CK'          fieldname = 'AVG_CK' )
+    ( varname = 'GV_DELTA_MODE'      fieldname = 'DELTA_MODE' )
+    ( varname = 'GV_REFERENCE_MODE'  fieldname = 'REFERENCE_MODE' )
+    ( varname = 'GV_BUDAT'           fieldname = 'BUDAT' )
+    ( varname = 'GV_RHCUR'           fieldname = 'RHCUR' )
+    ( varname = 'GV_RWCUR'           fieldname = 'RWCUR' )
+    ( varname = 'GV_MLPTYP'          fieldname = 'MLPTYP' )
+    ( varname = 'GV_MLCATEG'         fieldname = 'MLCATEG' )
+    ( varname = 'GV_INV_MOV_CATEG'   fieldname = 'INV_MOV_CATEG' )
+    ( varname = 'GV_AWREF'           fieldname = 'AWREF' )
+    ( varname = 'GV_AWORG'           fieldname = 'AWORG' )
+    ( varname = 'GV_HPEINH'          fieldname = 'HPEINH' )
+    ( varname = 'GV_DOC'             fieldname = 'DOC' )
+    ( varname = 'GV_DOC_OLD'         fieldname = 'DOC_OLD' )
+    ( varname = 'GV_YEAR'            fieldname = 'YEAR' )
+    ( varname = 'GV_POPER'           fieldname = 'POPER' )
+    ( varname = 'GV_GJAHR'           fieldname = 'GJAHR' )
+    ( varname = 'GV_1STCUR'          fieldname = 'CUR1ST' )
+    ( varname = 'GV_MAKTX'           fieldname = 'MAKTX' )
+    ( varname = 'GV_TIMESTAMP'       fieldname = 'TSTAMP' )
+    ( varname = 'GV_BP'              fieldname = 'BP' )
+    ( varname = 'GV_LIFNR'           fieldname = 'LIFNR' )
+    ( varname = 'GV_KUNNR'           fieldname = 'KUNNR' )
+  ).
+
+  FIELD-SYMBOLS: <fs_src> TYPE any,
+                 <fs_dst> TYPE any.
+
+  LOOP AT lt_varmap INTO DATA(ls_map).
+
+    ASSIGN (ls_map-varname) TO <fs_src>.
+    CHECK <fs_src> IS ASSIGNED.
+
+    ASSIGN COMPONENT ls_map-fieldname OF STRUCTURE ls_dbg TO <fs_dst>.
+
+    IF <fs_dst> IS ASSIGNED.
+      <fs_dst> = |{ <fs_src> }|.
+    ENDIF.
+
+    UNASSIGN: <fs_src>, <fs_dst>.
+
+  ENDLOOP.
+
+  INSERT y0000co_cogs_dbg FROM ls_dbg.
+  COMMIT WORK.
+
+ENDFORM.
+
+FORM persist_vas_family.
+
+  CHECK gt_vas_rel[] IS NOT INITIAL.
+
+  DATA: lt_new_fam TYPE STANDARD TABLE OF y0000co_cogs_fam.
+
+  LOOP AT gt_vas_rel INTO DATA(ls_vas_rel).
+    APPEND VALUE y0000co_cogs_fam(
+      bukrs      = ls_vas_rel-bukrs
+      werks      = ls_vas_rel-werks
+      matnr_item = ls_vas_rel-matnr_filho
+      matnr_root = ls_vas_rel-matnr_pai
+    ) TO lt_new_fam.
+  ENDLOOP.
+
+  SORT lt_new_fam BY bukrs werks matnr_item matnr_root.
+  DELETE ADJACENT DUPLICATES FROM lt_new_fam COMPARING bukrs werks matnr_item matnr_root.
+
+  MODIFY y0000co_cogs_fam FROM TABLE lt_new_fam.
+  COMMIT WORK.
+
+ENDFORM.
+
+FORM preload_allocation_cache.
+
+  SELECT bukrs, werks, matnr, type, type_rec, gr, fr1, fr3, bsx, ser
+    FROM y0000co_cogs_avg
+    INTO CORRESPONDING FIELDS OF TABLE @gt_avg
+    WHERE bukrs = @s_bukrs-low
+      AND werks = @s_werks-low.
+
+ENDFORM.
+
+FORM preload_material_descriptions.
+
+  DATA: lt_matnr TYPE SORTED TABLE OF matnr WITH UNIQUE KEY table_line.
+
+  LOOP AT gt_result ASSIGNING FIELD-SYMBOL(<fs_result_matnr>).
+    INSERT <fs_result_matnr>-matnr INTO TABLE lt_matnr.
+  ENDLOOP.
+
+  CHECK lt_matnr IS NOT INITIAL.
+
+  SELECT matnr, maktx
+    FROM makt
+    FOR ALL ENTRIES IN @lt_matnr
+    WHERE matnr = @lt_matnr-table_line
+      AND spras = @sy-langu
+    INTO TABLE @gt_makt_hash.
+
+ENDFORM.
+
+FORM prepare_param.
+
+  CLEAR gt_blart_delete.
+
+  gt_blart_delete-sign   = 'I'.
+  gt_blart_delete-option = 'EQ'.
+
+  gt_blart_delete-low = 'EG'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'ER'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'FD'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'IV'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'IW'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'KR'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'RV'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'SC'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'SD'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'Z3'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'NR'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'NG'. APPEND gt_blart_delete.
+  gt_blart_delete-low = 'SA'. APPEND gt_blart_delete.
+
+
+
+ENDFORM.
+
+FORM process_blart_ktosl.
+
+  PERFORM log_debug_point USING 'antes : process_blart_ktosl'.
+
+  CASE <fs_acdoca>-blart.
+
+    WHEN 'WE' OR 'WN' .
+      PERFORM process_blart_WE.
+
+    WHEN 'RN' OR 'RR' OR 'RB' OR 'RG' OR 'RE' OR 'KP' OR 'RM' OR 'AC' OR 'RI' .
+
+      PERFORM process_blart_RN.
+
+    WHEN 'PR'.
+
+      PERFORM process_blart_PR.
+
+    WHEN 'WA' OR 'WL'.
+
+      PERFORM process_blart_WA.
+
+    WHEN 'WI'.
+
+      PERFORM process_blart_WI.
+
+    WHEN OTHERS.
+
+      PERFORM process_blart_RN.
+
+  ENDCASE.
+
+  PERFORM log_debug_point USING 'depois : process_blart_ktosl'.
+
+
+ENDFORM.
+
+FORM process_blart_PR.
+
+  CASE <fs_acdoca>-ktosl.
+
+    WHEN 'BSX'.
+      PERFORM get_blart_pr_bsx.
+
+  ENDCASE.
+
+ENDFORM.
+
+FORM process_blart_RN.
+
+  CASE <fs_acdoca>-ktosl.
+
+    WHEN 'BSX'.
+      PERFORM get_blart_rn_bsx.
+
+    WHEN 'WRX' OR 'BSV'.
+      PERFORM get_blart_rn_wrx.
+
+  ENDCASE. " KTOSL CASE
+
+
+ENDFORM.
+
+FORM process_blart_wa.
+
+  CASE <fs_acdoca>-ktosl.
+
+    WHEN 'BSX'.
+      IF <fs_acdoca>-hsl  < 0.
+        PERFORM get_blart_wa_bsx.
+      ELSE.
+        PERFORM get_blart_wa_bsx_deb.
+      ENDIF.
+
+
+  ENDCASE.
+
+ENDFORM.
+
+FORM process_blart_we.
+  CASE <fs_acdoca>-ktosl.
+
+    WHEN 'BSV'.  PERFORM get_blart_we_bsv.
+    WHEN 'BSX'.  PERFORM get_blart_we_bsx.
+    WHEN 'FR1'.  PERFORM get_blart_we_fr1.
+    WHEN 'FR3'.  PERFORM get_blart_we_fr3.
+    WHEN 'GBB'.  PERFORM get_blart_we_gbb.
+    WHEN 'PRD'.  PERFORM get_blart_we_prd.
+    WHEN 'SER'.  PERFORM get_blart_we_ser.
+    WHEN 'FRL'.  PERFORM get_blart_we_ser.
+    WHEN 'WRX'.
+
+      IF <fs_acdoca>-awitem = <fs_acdoca>-awitgrp AND <fs_acdoca>-mlptyp = 'BL' AND <fs_acdoca>-type_rec = 'V' .
+        PERFORM get_blart_we_wrx_vas.
+      ELSEIF <fs_acdoca>-awitem = <fs_acdoca>-awitgrp AND <fs_acdoca>-mlptyp = 'BL' AND <fs_acdoca>-type_rec = 'L' AND <fs_acdoca>-type_item = 'L' .
+        PERFORM get_blart_we_wrx_las.
+      ELSE.
+        PERFORM get_blart_we_wrx.
+      ENDIF.
+
+
+  ENDCASE.
+
+ENDFORM.
+
+FORM process_blart_WI.
+
+  CASE <fs_acdoca>-ktosl.
+
+    WHEN 'BSX'.
+      PERFORM get_blart_wi_bsx.
+
+  ENDCASE.
+
+
+ENDFORM.
+
+FORM process_data.
+
+  SORT gt_acdoca BY rbukrs werks matnr fiscyearper timestamp belnr buzei awitgrp awitem.
+  SORT gt_acdoca_del BY rbukrs werks matnr fiscyearper timestamp belnr buzei awitgrp awitem.
+
+  LOOP AT gt_result ASSIGNING <fs_result>
+    WHERE type_rec  = gv_type_rec  .
+
+
+    " Percentage discovery/update pass (gv_avg='X', called inside
+    " get_rateio) - skips a material that already has a percentage
+    " saved in Y0000CO_COGS_AVG (gt_avg, preloaded by
+    " preload_allocation_cache). The final result pass (gv_avg='',
+    " outside get_rateio) keeps processing everyone, with no
+    " exception - only the discovery is skipped.
+    IF gv_avg = 'X'.
+
+      READ TABLE gt_avg TRANSPORTING NO FIELDS
+        WITH KEY bukrs = <fs_result>-bukrs
+                 werks = <fs_result>-werks
+                 matnr = <fs_result>-matnr.
+
+      CHECK sy-subrc <> 0.
+
+    ENDIF.
+
+
+    IF gv_curkey IS INITIAL.
+      gv_werks  = <fs_result>-werks.
+      PERFORM get_factor.
+    ENDIF.
+
+    PERFORM clear_var_pivot.
+    PERFORM clear_var_period.
+    PERFORM initialize_accumulated_var.
+    PERFORM clear_variables_acdoca.
+    CLEAR gv_maktx.
+
+    PERFORM process_details.
+  ENDLOOP.
+
+ENDFORM.
+
+FORM process_details.
+
+  CLEAR gv_avg_ck.
+
+  DATA: ls_last_acdoca TYPE ty_acdoca.
+
+  READ TABLE gt_acdoca ASSIGNING <fs_acdoca>
+       WITH KEY rbukrs = <fs_result>-bukrs
+                werks = <fs_result>-werks
+                matnr = <fs_result>-matnr
+       BINARY SEARCH.
+
+  IF sy-subrc = 0.
+
+    DATA(lv_start_tabix) = sy-tabix.
+
+    WHILE lv_start_tabix > 1.
+
+      READ TABLE gt_acdoca ASSIGNING FIELD-SYMBOL(<fs_prev>) INDEX lv_start_tabix - 1.
+
+      IF <fs_prev>-rbukrs = <fs_result>-bukrs
+         AND <fs_prev>-werks = <fs_result>-werks
+         AND <fs_prev>-matnr = <fs_result>-matnr.
+        lv_start_tabix = lv_start_tabix - 1.
+      ELSE.
+        EXIT.
+      ENDIF.
+
+    ENDWHILE.
+
+    LOOP AT gt_acdoca ASSIGNING <fs_acdoca> FROM lv_start_tabix.
+
+      IF <fs_acdoca>-rbukrs <> <fs_result>-bukrs
+      OR <fs_acdoca>-werks  <> <fs_result>-werks
+      OR <fs_acdoca>-matnr  <> <fs_result>-matnr.
+        EXIT.
+      ENDIF.
+
+      ls_last_acdoca = <fs_acdoca>.
+
+      CLEAR gs_out.
+      MOVE-CORRESPONDING <fs_acdoca>  TO gs_out.
+      PERFORM basic_check.
+      PERFORM check_item_change.
+      PERFORM calc.
+      PERFORM add_avg.
+      PERFORM fill_out_item.
+
+      IF gv_avg_ck IS NOT INITIAL.
+        EXIT.
+      ENDIF.
+
+      PERFORM fill_out_period.
+      PERFORM fill_out_acum.
+      PERFORM process_blart_ktosl.
+
+    ENDLOOP.
+
+  ENDIF.
+
+  IF gv_avg_ck IS NOT INITIAL.
+    EXIT.
+  ENDIF.
+
+  gv_ck_change_item = 'X'.
+  gv_ck_change_per  = 'X'.
+
+  IF gv_avg IS NOT INITIAL.
+    PERFORM add_avg.
+    EXIT.
+  ENDIF.
+
+  gv_timestamp   = ls_last_acdoca-timestamp.
+  gv_belnr       = ls_last_acdoca-belnr.
+  gv_fiscyearper = ls_last_acdoca-fiscyearper.
+
+  PERFORM calc.
+
+  IF gv_avg IS NOT INITIAL.
+    PERFORM add_avg.
+  ENDIF.
+
+  PERFORM fill_out_item.
+
+  PERFORM fill_out_period.
+
+  PERFORM fill_out_acum.
+
+ENDFORM.
+
+
+FORM process_pending_periods USING p_bukrs TYPE bukrs
+                                    p_werks TYPE werks_d
+                                    p_low   TYPE jahrper
+                                    p_high  TYPE jahrper.
+
+  DATA : lt_out        TYPE STANDARD TABLE OF ty_out.
+
+  REFRESH: s_bukrs, s_werks, s_period.
+
+  s_bukrs-sign = 'I'. s_bukrs-option = 'EQ'. s_bukrs-low = p_bukrs. APPEND s_bukrs.
+  s_werks-sign = 'I'. s_werks-option = 'EQ'. s_werks-low = p_werks. APPEND s_werks.
+
+  s_period-sign = 'I'. s_period-option = 'BT'.
+  s_period-low  = p_low.
+  s_period-high = p_high.
+  APPEND s_period.
+
+  gv_delta_mode = abap_true.
+
+  PERFORM check_authority.
+  PERFORM get_doc_type_description.
+  PERFORM prepare_param.
+
+  lt_out[] = gt_out[].
+
+  PERFORM get_data.
+
+  IF gt_acdoca[] IS INITIAL.
+    APPEND LINES OF lt_out TO gt_out.
+  ENDIF.
+
+  CHECK gt_acdoca[] IS NOT INITIAL.
+
+  PERFORM preload_material_descriptions.
+  PERFORM get_first_curr.
+  PERFORM preload_allocation_cache.
+  PERFORM get_rateio.
+
+  SORT gt_result BY werks matnr fiscyearper.
+  DELETE ADJACENT DUPLICATES FROM gt_result COMPARING werks matnr.
+
+  gv_type_rec = 'X'. PERFORM process_data.
+  gv_type_rec = 'I'. PERFORM process_data.
+  gv_type_rec = 'L'. PERFORM process_data.
+  gv_type_rec = 'V'. PERFORM process_data.
+
+  APPEND LINES OF lt_out TO gt_out.
+
+  IF gv_user_mode IS INITIAL.
+    PERFORM apply_carryforward.
+  ENDIF.
+
+ENDFORM.
+
+FORM retrieve_bukrs_data USING p_bukrs TYPE bukrs.
+
+  DATA: lt_saved     TYPE STANDARD TABLE OF jahrper,
+        lv_max_saved TYPE jahrper,
+        lv_low       TYPE jahrper,
+        lv_high      TYPE jahrper,
+        lt_plants    TYPE STANDARD TABLE OF werks_d.
+
+  PERFORM get_period_bounds CHANGING lv_low lv_high.
+
+  SELECT fiscyearper
+    FROM y0000co_cogs_per
+    INTO TABLE @lt_saved
+    WHERE bukrs       = @p_bukrs
+      AND fiscyearper IN @s_period
+      AND status      = 'S'.
+
+  IF lt_saved[] IS NOT INITIAL.
+    PERFORM fetch_saved_period_data USING p_bukrs lt_saved.
+  ENDIF.
+
+  SELECT SINGLE MAX( fiscyearper )
+    FROM y0000co_cogs_per
+    INTO @lv_max_saved
+    WHERE bukrs  = @p_bukrs
+      AND status = 'S'.
+
+  IF lv_max_saved IS NOT INITIAL AND lv_max_saved >= lv_high.
+    RETURN.
+  ENDIF.
+
+  IF lv_max_saved IS NOT INITIAL AND lv_max_saved >= lv_low.
+    lv_low = lv_max_saved + 1.
+  ENDIF.
+
+  SELECT DISTINCT werks
+    FROM acdoca
+    INTO TABLE @lt_plants
+    WHERE rbukrs      = @p_bukrs
+      AND werks       IN @s_werks
+      AND fiscyearper BETWEEN @lv_low AND @lv_high.
+
+  LOOP AT lt_plants INTO DATA(lv_werks).
+    PERFORM process_pending_periods USING p_bukrs lv_werks lv_low lv_high.
+  ENDLOOP.
+
+ENDFORM.
+
+FORM retrieve_period_data.
+
+  DATA: lt_bukrs TYPE STANDARD TABLE OF bukrs.
+
+  SELECT DISTINCT bukrs
+    FROM y0000co_cogs_per
+    APPENDING TABLE @lt_bukrs
+    WHERE bukrs IN @s_bukrs.
+
+  SELECT DISTINCT rbukrs AS bukrs
+    FROM acdoca
+    APPENDING TABLE @lt_bukrs
+    WHERE rbukrs      IN @s_bukrs
+      AND werks       IN @s_werks
+      AND fiscyearper IN @s_period.
+
+  SORT lt_bukrs.
+  DELETE ADJACENT DUPLICATES FROM lt_bukrs.
+
+  LOOP AT lt_bukrs INTO DATA(lv_bukrs).
+    PERFORM retrieve_bukrs_data USING lv_bukrs.
+  ENDLOOP.
+
+  IF gt_out[] IS INITIAL.
+    MESSAGE 'Data not Found ! Check the parameters !' TYPE 'I'.
+    EXIT.
+  ENDIF.
+
+* Get BP Data
+  PERFORM get_bp.
+
+* Get VBAK Data
+  PERFORM get_aux_data.
+
+  IF p_excel = abap_true.
+
+    PERFORM build_excel CHANGING gv_xstring.
+    PERFORM save_excel.
+
+  ELSE.
+    PERFORM display_data.
+  ENDIF.
+
+ENDFORM.
+
+FORM save_allocation_cache.
+
+  DATA: lt_avg_db TYPE STANDARD TABLE OF y0000co_cogs_avg.
+
+  LOOP AT gt_avg ASSIGNING FIELD-SYMBOL(<fs_avg>) .
+
+    APPEND VALUE y0000co_cogs_avg(
+      bukrs    = <fs_avg>-bukrs
+      werks    = <fs_avg>-werks
+      matnr    = <fs_avg>-matnr
+      type     = <fs_avg>-type
+      type_rec = <fs_avg>-type_rec
+      gr       = <fs_avg>-gr
+      fr1      = <fs_avg>-fr1
+      fr3      = <fs_avg>-fr3
+      bsx      = <fs_avg>-bsx
+      ser      = <fs_avg>-ser
+    ) TO lt_avg_db.
+
+  ENDLOOP.
+
+  CHECK lt_avg_db[] IS NOT INITIAL.
+
+  LOOP AT lt_avg_db INTO DATA(ls_avg).
+    INSERT y0000co_cogs_avg FROM ls_avg.
+  ENDLOOP.
+
+  COMMIT WORK.
+
+ENDFORM.
+
+FORM set_variables_acdoca.
+
+  IF <fs_acdoca> IS ASSIGNED.
+    gv_timestamp      = <fs_acdoca>-timestamp.
+    gv_doc            = <fs_acdoca>-belnr.
+    gv_doc_old        = <fs_acdoca>-belnr.
+    gv_year           = <fs_acdoca>-fiscyearper.
+    gv_werks          = <fs_acdoca>-werks.
+    gv_matnr          = <fs_acdoca>-matnr.
+    gv_poper          = <fs_acdoca>-poper.
+    gv_gjahr          = <fs_acdoca>-gjahr.
+    gv_fiscyearper    = <fs_acdoca>-fiscyearper.
+    gv_belnr          = <fs_acdoca>-belnr.
+    gv_buzei          = <fs_acdoca>-buzei.
+    gv_budat          = <fs_acdoca>-budat.
+    gv_blart          = <fs_acdoca>-blart.
+    gv_ktosl          = <fs_acdoca>-ktosl.
+
+    " BKLAS is not a real ACDOCA field (<fs_acdoca>-bklas never comes
+    " populated from the database). From now on the source is
+    " GT_RESULT (<fs_result>, 1 row per material, already populated via
+    " MBEW at the end of GET_DATA/GET_DATA_AVG) - <fs_result> stays set
+    " throughout a material's pass inside PROCESS_DETAILS.
+    IF <fs_result> IS ASSIGNED.
+      gv_bklas        = <fs_result>-bklas.
+    ENDIF.
+
+    gv_awitem         = <fs_acdoca>-awitem.
+    gv_awitgrp        = <fs_acdoca>-awitgrp.
+    gv_bukrs          = <fs_acdoca>-rbukrs.
+    gv_rhcur          = <fs_acdoca>-rhcur.
+    gv_rwcur          = <fs_acdoca>-rwcur.
+    gv_mlptyp         = <fs_acdoca>-mlptyp.
+    gv_mlcateg        = <fs_acdoca>-mlcateg.
+    gv_inv_mov_categ  = <fs_acdoca>-inv_mov_categ.
+    gv_awref          = <fs_acdoca>-awref.
+    gv_aworg          = <fs_acdoca>-aworg.
+    gv_type           = <fs_acdoca>-type_item.
+    gv_type_rec       = <fs_acdoca>-type_rec.
+
+    READ TABLE gt_1stcur
+    INTO DATA(ls_1st_cur)
+    WITH KEY werks    = <fs_acdoca>-werks
+             matnr    = <fs_acdoca>-matnr.
+
+    IF sy-subrc IS INITIAL.
+      gv_1stcur = ls_1st_cur-rkcur.
+    ENDIF.
+  ENDIF.
+
+
+
+ENDFORM.
+
+FORM update_percent.
+
+  DATA lv_total TYPE ty_num.
+
+  CLEAR : gv_percent_gr, gv_percent_fr1, gv_percent_fr3, gv_percent_bsx, gv_percent_ser.
+
+  lv_total  = gv_vl_gr + gv_vl_fr1 + gv_vl_fr3 + gv_vl_bsv + gv_vl_ser.
+
+  IF lv_total IS NOT INITIAL AND  lv_total > ( 1 / 10000 ).
+
+    gv_percent_gr   = ( gv_vl_gr  / lv_total ) .
+    gv_percent_fr1  = ( gv_vl_fr1 / lv_total ) .
+    gv_percent_fr3  = ( gv_vl_fr3 / lv_total ) .
+    gv_percent_bsx  = ( gv_vl_bsx / lv_total ) .
+    gv_percent_ser  = ( gv_vl_ser / lv_total ) .
+
+  ELSE.
+    gv_percent_gr   = 1.
+  ENDIF.
+
+ENDFORM.

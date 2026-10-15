@@ -1,0 +1,111 @@
+*----------------------------------------------------------------------*
+* Description : Extended selection screen for Y0000CO_COGS_ADMIN's 6
+*                operating modes (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_SCR_ADM
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Adds, on top of the base screen (Y0000CO_COGS_SCR), the radio-button
+*  group selecting the Admin mode (Save/Debug/User/Delete/Build
+*  Reference/Validation) and each mode's specific parameters.
+*
+*  Used internally as a shared INCLUDE by Y0000CO_COGS_ADMIN only.
+*
+*  Typical business use:
+*  Not run directly - always used as a shared INCLUDE.
+*
+*  Main Steps
+*  1. Radio group RX1 - P_SAVE/P_DBUG/P_USERMD/P_DEL/P_REF/P_VAL.
+*  2. Per-mode parameter blocks: BX_SAVE (P_CONFS/P_IGPER/P_DISP2), BX_DEL
+*     (P_BKP/P_CONFD), BX_REF (P_REFCUR/P_REFAVG/P_REFCLS/P_CONFR), BX_DBG
+*     (P_DBG/P_DBGDEL/P_DBGALL/P_DBGSAV), BX_VAL
+*     (P_VALCK3/P_VALCHK/P_PRCDIF/P_VALTOL).
+*  3. Hidden (NO-DISPLAY) chaining parameters: P_RUNLEG, P_BLDSEQ,
+*     P_CHAIN, P_QSEQ.
+*
+*  Important technical notes from development:
+*  - Renamed from Y0000CO_COGS_SCRX; keep this in sync if any Admin mode
+*    is added or removed.
+*  - Screen-group visibility (X03/X04/X05/X06/X08) is toggled by
+*    Y0000CO_COGS_SSO_ADM, not by this include.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Include Y0000CO_COGS_SCR_ADM
+*&---------------------------------------------------------------------*
+SELECTION-SCREEN BEGIN OF BLOCK bx02 WITH FRAME TITLE TEXT-x02.
+
+  PARAMETERS:
+    p_save   RADIOBUTTON GROUP rx1 DEFAULT 'X' USER-COMMAND ucx1,
+    p_dbug   RADIOBUTTON GROUP rx1,
+    p_usermd RADIOBUTTON GROUP rx1,
+    p_del    RADIOBUTTON GROUP rx1,
+    p_ref    RADIOBUTTON GROUP rx1,
+    p_val    RADIOBUTTON GROUP rx1.
+
+  SELECTION-SCREEN BEGIN OF BLOCK bx_save WITH FRAME TITLE TEXT-x03.
+    PARAMETERS:
+      p_confs AS CHECKBOX MODIF ID x03,
+      p_igper AS CHECKBOX MODIF ID x03,
+      p_disp2 AS CHECKBOX MODIF ID x03.
+
+  SELECTION-SCREEN END OF BLOCK bx_save.
+
+  SELECTION-SCREEN BEGIN OF BLOCK bx_del WITH FRAME TITLE TEXT-x04.
+    PARAMETERS:
+      p_bkp   AS CHECKBOX DEFAULT 'X' MODIF ID x04,
+      p_confd AS CHECKBOX             MODIF ID x04.
+  SELECTION-SCREEN END OF BLOCK bx_del.
+
+  SELECTION-SCREEN BEGIN OF BLOCK bx_ref WITH FRAME TITLE TEXT-x05.
+    PARAMETERS:
+      p_refcur AS CHECKBOX DEFAULT 'X' MODIF ID x05,
+      p_refavg AS CHECKBOX DEFAULT 'X' MODIF ID x05,
+      p_refcls AS CHECKBOX DEFAULT 'X' MODIF ID x05,
+      p_confr  AS CHECKBOX             MODIF ID x05.
+  SELECTION-SCREEN END OF BLOCK bx_ref.
+
+  SELECTION-SCREEN BEGIN OF BLOCK bx_dbg WITH FRAME TITLE TEXT-x06.
+    PARAMETERS:
+      p_dbg    AS CHECKBOX MODIF ID x06,
+      p_dbgdel AS CHECKBOX DEFAULT '' MODIF ID x06,
+      p_dbgall AS CHECKBOX DEFAULT '' MODIF ID x06,
+      p_dbgsav AS CHECKBOX DEFAULT '' MODIF ID x06.
+
+  SELECTION-SCREEN END OF BLOCK bx_dbg.
+
+  SELECTION-SCREEN BEGIN OF BLOCK bx_val WITH FRAME TITLE TEXT-x08.
+
+    PARAMETERS:
+*      p_valonl AS CHECKBOX DEFAULT '' MODIF ID x08,
+      p_valck3 AS CHECKBOX DEFAULT '' MODIF ID x08,
+      p_valchk AS CHECKBOX DEFAULT '' MODIF ID x08,
+
+      p_prcdif TYPE p DECIMALS 2 DEFAULT '1.00' MODIF ID x08,
+      p_valtol TYPE p DECIMALS 2 DEFAULT '0.05' MODIF ID x08.
+
+  SELECTION-SCREEN END OF BLOCK bx_val.
+
+SELECTION-SCREEN END OF BLOCK bx02.
+
+PARAMETERS:
+  p_runleg TYPE char1 NO-DISPLAY,
+  p_bldseq TYPE i NO-DISPLAY,
+  p_chain  TYPE char1 NO-DISPLAY,
+  p_qseq   TYPE i     NO-DISPLAY.
+*  p_valck3 TYPE char1 NO-DISPLAY,
+*  p_valchk TYPE char1 NO-DISPLAY,
+*  p_prcdif TYPE p DECIMALS 2 NO-DISPLAY,
+*  p_valtol TYPE p DECIMALS 2 NO-DISPLAY.

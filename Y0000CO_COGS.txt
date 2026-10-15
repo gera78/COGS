@@ -1,0 +1,85 @@
+*----------------------------------------------------------------------*
+* Description : Ad-hoc landed cost query report - calculates and
+*                displays/exports the result without persisting data
+*                (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Lets a business user or auditor calculate the landed cost
+*  decomposition (GR/FR1/FR3/BSX/SER) for a given
+*  company/plant/material/period scope on demand, without writing to
+*  any Z table. Output is either an on-screen ALV grid or an Excel file
+*  (local download or application-server directory).
+*
+*  Used whenever someone needs to check or export the calculated cost
+*  breakdown without going through the administrative Save process in
+*  Y0000CO_COGS_ADMIN.
+*
+*  Typical business use:
+*  Run by a controller/analyst confirming numbers before or after the
+*  official monthly close, or exporting data for a downstream report.
+*
+*  Main Steps
+*  1. CHECK_PARAM validates the selection screen (period range,
+*     BUKRS/WERKS, Excel/server parameters).
+*  2. RETRIEVE_PERIOD_DATA determines the companies in scope (from
+*     Y0000CO_COGS_PER and ACDOCA) and runs the full calculation engine
+*     per company (RETRIEVE_BUKRS_DATA).
+*  3. GET_BP and GET_AUX_DATA enrich the result with business partner and
+*     sales document data.
+*  4. Depending on P_EXCEL, either builds and saves an Excel file
+*     (BUILD_EXCEL/SAVE_EXCEL) or displays the ALV grid (DISPLAY_DATA).
+*
+*  Important technical notes from development:
+*  - Never persists to Y0000CO_COGS or any reference table - safe to run
+*    at any time, even on an open period.
+*  - Shares the TOP/SCR/ALV/F01 includes with Y0000CO_COGS_ADMIN, so the
+*    calculation logic never diverges between the two entry points.
+*  - Reads only ledger '0L' (leading ledger) from ACDOCA.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Report Y0000CO_COGS
+*&---------------------------------------------------------------------*
+*&
+*&---------------------------------------------------------------------*
+REPORT y0000co_cogs NO STANDARD PAGE HEADING.
+
+INCLUDE Y0000CO_COGS_top .
+
+INCLUDE Y0000CO_COGS_scr.
+
+INCLUDE Y0000CO_COGS_alv.
+
+INCLUDE Y0000CO_COGS_f01.
+
+INITIALIZATION.
+
+AT SELECTION-SCREEN.
+
+AT SELECTION-SCREEN OUTPUT.
+
+  INCLUDE y0000co_cogs_sso.
+
+*---------------------------------------------------------------------*
+* START-OF-SELECTION
+*---------------------------------------------------------------------*
+
+START-OF-SELECTION.
+
+  PERFORM check_param.
+
+  PERFORM retrieve_period_data.

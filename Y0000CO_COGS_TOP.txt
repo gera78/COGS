@@ -1,0 +1,598 @@
+*&---------------------------------------------------------------------*
+*& Include Y0000CO_COGS_TOP
+*&---------------------------------------------------------------------*
+
+TABLES : acdoca.
+
+TYPES: ty_num           TYPE decfloat34.
+CONSTANTS: gc_golive_floor TYPE jahrper VALUE '2023012'.
+
+
+TYPES: BEGIN OF ty_acdoca,
+         type_rec      TYPE acdoca-inv_mov_categ,
+         type_item     TYPE acdoca-inv_mov_categ,
+         timestamp     TYPE acdoca-timestamp,
+         rldnr         TYPE acdoca-rldnr,
+         rbukrs        TYPE acdoca-rbukrs,
+         werks         TYPE acdoca-werks,
+         poper         TYPE acdoca-poper,
+         gjahr         TYPE acdoca-gjahr,
+         fiscyearper   TYPE acdoca-fiscyearper,
+         belnr         TYPE acdoca-belnr,
+         buzei         TYPE acdoca-buzei,
+         budat         TYPE acdoca-budat,
+         matnr         TYPE acdoca-matnr,
+         blart         TYPE acdoca-blart,
+         ktosl         TYPE acdoca-ktosl,
+
+         koart         TYPE acdoca-koart,
+         lifnr         TYPE acdoca-lifnr,
+         kunnr         TYPE acdoca-kunnr,
+
+         racct         TYPE acdoca-racct,
+         xreversing    TYPE acdoca-xreversing,
+         hsl           TYPE acdoca-hsl,
+         wsl           TYPE acdoca-wsl,
+         msl           TYPE acdoca-msl,
+         rmsl          TYPE acdoca-rmsl,
+         rhcur         TYPE acdoca-rhcur,
+         rwcur         TYPE acdoca-rwcur,
+         hpeinh        TYPE acdoca-hpeinh,
+         lbkum         TYPE acdoca-lbkum,
+         awitem        TYPE acdoca-awitem,
+         awitgrp       TYPE acdoca-awitgrp,
+         mlptyp        TYPE acdoca-mlptyp,
+         mlcateg       TYPE acdoca-mlcateg,
+
+         inv_mov_categ TYPE acdoca-inv_mov_categ,
+         awref         TYPE acdoca-awref,
+         aworg         TYPE acdoca-aworg,
+         it_key        TYPE char40,
+
+         bklas         TYPE bklas,
+
+       END OF ty_acdoca.
+
+TYPES: BEGIN OF ty_item,
+         it_key  TYPE char30,
+         include TYPE ty_acdoca,
+       END OF ty_item.
+
+TYPES: BEGIN OF ty_las,
+         type_rec  TYPE acdoca-inv_mov_categ,
+         timestamp TYPE acdoca-timestamp,
+         rldnr     TYPE acdoca-rldnr,
+         rbukrs    TYPE acdoca-rbukrs,
+         belnr     TYPE acdoca-belnr,
+         gjahr     TYPE acdoca-gjahr,
+         werks     TYPE acdoca-werks,
+       END OF ty_las.
+
+
+
+TYPES: BEGIN OF ty_out,
+         type_rec      TYPE acdoca-inv_mov_categ,
+         type          TYPE char2,
+         bukrs         TYPE acdoca-rbukrs,
+         werks         TYPE werks_d,
+         timestamp     TYPE acdoca-timestamp,
+         datetime      TYPE char20,
+
+         poper         TYPE poper,
+         gjahr         TYPE gjahr,
+         fiscyearper   TYPE acdoca-fiscyearper,
+
+         matnr         TYPE matnr,
+         maktx         TYPE maktx,
+         buzei         TYPE acdoca-buzei,
+         belnr         TYPE belnr_d,
+         budat         TYPE acdoca-budat,
+         blart         TYPE blart,
+         ds_blart      TYPE ltext_003t,
+         ktosl         TYPE acdoca-ktosl,
+
+         bklas         TYPE bklas,
+
+         ind_carry     TYPE y0000co_ind_carry,
+
+         lifnr         TYPE acdoca-lifnr,
+         kunnr         TYPE acdoca-kunnr,
+
+         hpeinh        TYPE acdoca-hpeinh,
+         racct         TYPE racct,
+         lbkum         TYPE acdoca-lbkum,
+
+
+         awitem        TYPE acdoca-awitem,
+         awitgrp       TYPE acdoca-awitgrp,
+         mlptyp        TYPE acdoca-mlptyp,
+         mlcateg       TYPE acdoca-mlcateg,
+         inv_mov_categ TYPE acdoca-inv_mov_categ,
+
+*--- valores transformados
+
+         rhcur         TYPE acdoca-rhcur,
+         rwcur         TYPE acdoca-rwcur, " Transaction Currency
+         rkcur         TYPE acdoca-rkcur, " Global Currency
+
+         hsl           TYPE acdoca-hsl,
+         hsl_per       TYPE p DECIMALS 4,
+         wsl           TYPE acdoca-wsl,
+*         lv_msl         TYPE acdoca-msl,
+         msl           TYPE acdoca-msl,
+         rmsl          TYPE acdoca-rmsl,
+         tot_qtty      TYPE acdoca-rmsl,
+
+
+         ac_wrx        TYPE ty_num, " wrbtr, "GR
+         ac_wrx_ic     TYPE ty_num, " wrbtr, "GR IC
+         ac_fr1        TYPE wrbtr, "Freight
+         ac_fr3        TYPE wrbtr, "Cust
+         ac_bsx        TYPE wrbtr, "GRGI impact
+         ac_ser        TYPE wrbtr, "ser
+         ac_tot        TYPE wrbtr,
+
+         gr            TYPE wrbtr, "GR
+         wrx           TYPE wrbtr, "GR
+         fr1           TYPE wrbtr, "Freight
+         fr3           TYPE wrbtr, "Cust
+         bsx           TYPE wrbtr, "GRGI impact
+         ser           TYPE wrbtr, "ser
+
+         unit_gr       TYPE p DECIMALS 4,
+         unit_gr_ic    TYPE p DECIMALS 4,
+         unit_fr1      TYPE p DECIMALS 4,
+         unit_fr3      TYPE p DECIMALS 4,
+         unit_bsx      TYPE p DECIMALS 4,
+         unit_ser      TYPE p DECIMALS 4,
+         price         TYPE p DECIMALS 4,
+         price_pu      TYPE p DECIMALS 4,
+         unit_sum      TYPE p DECIMALS 4,
+
+
+         pu_gr         TYPE p DECIMALS 4,
+         pu_fr1        TYPE p DECIMALS 4,
+         pu_fr3        TYPE p DECIMALS 4,
+         pu_bsx        TYPE p DECIMALS 4,
+         pu_ser        TYPE p DECIMALS 4,
+         pu_tot        TYPE p DECIMALS 4,
+         pu_tot_ac     TYPE p DECIMALS 4,
+
+
+         gr_ic         TYPE ty_num, " wwrbtr, "GR
+         wrx_ic        TYPE ty_num, " wwrbtr
+         icp           TYPE ty_num,  "ICP
+         fx            TYPE ty_num , "FX
+
+
+         vbel2         TYPE bseg-vbel2,
+         kunnr_vbak    TYPE vbak-kunnr,
+         vkorg         TYPE vbak-vkorg,
+         vtweg         TYPE vbak-vtweg,
+         spart         TYPE vbak-spart,
+
+         line_color    TYPE char4,
+
+         awref         TYPE acdoca-awref,
+         aworg         TYPE acdoca-aworg,
+         bwart         TYPE mseg-bwart,
+         bwtext        TYPE t156ht-btext,
+
+
+
+       END OF ty_out.
+
+
+TYPES: BEGIN OF ty_bp,
+         timestamp TYPE acdoca-timestamp,
+         rbukrs    TYPE acdoca-rbukrs,
+         belnr     TYPE acdoca-belnr,
+         gjahr     TYPE acdoca-gjahr,
+         lifnr     TYPE acdoca-lifnr,
+         kunnr     TYPE acdoca-kunnr,
+       END OF ty_bp.
+
+DATA: gt_acdoca     TYPE STANDARD TABLE OF ty_acdoca,
+      gt_acdoca_frl TYPE STANDARD TABLE OF ty_acdoca,
+      gt_acdoca_del TYPE STANDARD TABLE OF ty_acdoca,
+      gt_las_aux    TYPE STANDARD TABLE OF ty_las,
+      gt_item       TYPE STANDARD TABLE OF ty_acdoca,
+      gt_vas        TYPE STANDARD TABLE OF ty_acdoca,
+      gt_las        TYPE STANDARD TABLE OF ty_acdoca,
+      gt_aux        TYPE STANDARD TABLE OF ty_acdoca,
+      gt_out        TYPE STANDARD TABLE OF ty_out,
+      gt_out_alv    TYPE STANDARD TABLE OF ty_out,
+      gs_out        TYPE ty_out,
+      gt_bp         TYPE STANDARD TABLE OF ty_bp.
+
+
+DATA: go_docking TYPE REF TO cl_gui_docking_container,
+      gt_fcat    TYPE lvc_t_fcat,
+      gs_fcat    TYPE lvc_s_fcat.
+
+DATA: go_container TYPE REF TO cl_gui_custom_container,
+      go_alv_grid  TYPE REF TO cl_gui_alv_grid,
+      gs_layout    TYPE lvc_s_layo,
+      go_layout    TYPE lvc_s_layo,
+      gt_fieldcat  TYPE lvc_t_fcat,
+      gs_fieldcat  TYPE lvc_s_fcat,
+      gs_variant   TYPE disvariant,
+      gs_list      LIKE LINE OF gt_out,
+      it_eventexit TYPE slis_t_event_exit,
+      wa_eventexit TYPE slis_event_exit,
+      ok_code      TYPE sy-ucomm,
+      lv_actvt     TYPE tact-actvt.
+
+
+TYPES: BEGIN OF ty_result,
+         type_rec    TYPE acdoca-inv_mov_categ,
+         bukrs       TYPE acdoca-rbukrs,
+         werks       TYPE acdoca-werks,
+         matnr       TYPE acdoca-matnr,
+         bklas       TYPE bklas,
+         origem      TYPE char4,
+         fiscyearper TYPE acdoca-fiscyearper,
+       END OF ty_result.
+
+DATA: gt_result    TYPE STANDARD TABLE OF ty_result,
+      gs_result    TYPE ty_result,
+      gt_to_delete TYPE STANDARD TABLE OF ty_result.
+
+
+
+TYPES: BEGIN OF ty_1stcur,
+         bukrs TYPE acdoca-rbukrs,
+         werks TYPE acdoca-werks,
+         matnr TYPE acdoca-matnr,
+         rkcur TYPE acdoca-rkcur,
+       END OF ty_1stcur.
+
+DATA: gt_1stcur TYPE STANDARD TABLE OF ty_1stcur,
+      gs_1stcur TYPE ty_1stcur.
+
+
+
+TYPES: BEGIN OF ty_blart,
+         blart TYPE blart,
+         ltext TYPE ltext_003t,
+       END OF ty_blart.
+
+DATA: gt_blart TYPE STANDARD TABLE OF ty_blart.
+
+
+FIELD-SYMBOLS: <fs_result> TYPE ty_result,
+               <fs_acdoca> TYPE ty_acdoca.
+
+
+DATA : gv_ok    TYPE char1,
+       gv_item  TYPE char1,
+       gv_tot   TYPE char1,
+       gv_clear TYPE char1,
+       gv_maktx TYPE makt-maktx.
+
+
+DATA : gv_unit          TYPE wrbtr,
+       gv_doc           TYPE acdoca-belnr,
+       gv_doc_old       TYPE acdoca-belnr,
+       gv_year          TYPE acdoca-fiscyearper,
+       gv_werks         TYPE acdoca-werks,
+       gv_matnr         TYPE acdoca-matnr,
+       gv_hpeinh        TYPE acdoca-hpeinh,
+
+       gv_poper         TYPE acdoca-poper,
+       gv_gjahr         TYPE acdoca-gjahr,
+       gv_fiscyearper   TYPE acdoca-fiscyearper,
+       gv_belnr         TYPE acdoca-belnr,
+       gv_buzei         TYPE acdoca-buzei,
+       gv_budat         TYPE acdoca-budat,
+       gv_blart         TYPE acdoca-blart,
+       gv_ktosl         TYPE acdoca-ktosl,
+       gv_bklas         TYPE bklas,
+
+       gv_bp            TYPE char1,
+       gv_lifnr         TYPE acdoca-lifnr,
+       gv_kunnr         TYPE acdoca-kunnr,
+
+       gs_out_item      TYPE ty_out,
+       gs_out_per       TYPE ty_out,
+       gs_out_acum      TYPE ty_out,
+
+       gs_out_aux       TYPE ty_out,
+       gs_out_tot       TYPE ty_out,
+       gs_out_tot_per   TYPE ty_out,
+
+       gv_awitem        TYPE acdoca-awitem,
+       gv_awitgrp       TYPE acdoca-awitgrp,
+
+       gv_type          TYPE acdoca-inv_mov_categ,
+       gv_type_rec      TYPE acdoca-inv_mov_categ,
+
+       gv_bukrs         TYPE acdoca-rbukrs,
+       gv_rhcur         TYPE acdoca-rhcur,
+       gv_rwcur         TYPE acdoca-rwcur,
+       gv_mlptyp        TYPE acdoca-mlptyp,
+       gv_mlcateg       TYPE acdoca-mlcateg,
+       gv_inv_mov_categ TYPE acdoca-inv_mov_categ,
+       gv_awref         TYPE acdoca-awref,
+       gv_aworg         TYPE acdoca-aworg.
+
+
+DATA:
+
+  gv_vl_wrx         TYPE ty_num,
+  gv_vl_wrx_ic      TYPE ty_num,
+
+
+  gv_vl_bsv         TYPE ty_num,
+  gv_vl_bsv_ic      TYPE ty_num,
+
+
+  gv_vl_prd         TYPE  ty_num,
+  gv_vl_prd_ic      TYPE  ty_num,
+
+
+  gv_vl_fr1         TYPE  ty_num,
+  gv_vl_fr3         TYPE  ty_num,
+  gv_vl_bsx         TYPE  ty_num,
+  gv_vl_ser         TYPE  ty_num,
+  gv_vl_ser_ic      TYPE  ty_num,
+
+
+  gv_vl_hsl         TYPE ty_num,
+  gv_vl_hsl_per     TYPE ty_num,
+  gv_vl_wsl         TYPE ty_num,
+  gv_vl_fx          TYPE ty_num,
+
+
+  gv_qt_msl         TYPE acdoca-msl, " Movement quantity
+  gv_qt_rmsl        TYPE acdoca-rmsl,
+  gv_qt_lbkum       TYPE acdoca-lbkum, " Stock at the start of the posting
+
+  gv_qt_mov         TYPE acdoca-msl,
+
+  gv_qt_hpeinh      TYPE acdoca-hpeinh,
+
+
+*           Data to be calculated
+  gv_vl_icp         TYPE ty_num,
+  gv_vl_un_icp      TYPE ty_num,
+
+  gv_vl_gr          TYPE ty_num,
+  gv_vl_gr_ic       TYPE ty_num,
+
+  gv_vl_per_gr      TYPE ty_num,
+  gv_vl_per_fr1     TYPE ty_num,
+  gv_vl_per_fr3     TYPE ty_num,
+  gv_vl_per_bsx     TYPE ty_num,
+  gv_vl_per_ser     TYPE ty_num,
+  gv_vl_per_sum     TYPE ty_num,
+
+*           Data to be calculated
+  gv_vl_pu_gr       TYPE  ty_num,
+  gv_vl_pu_fr1      TYPE  ty_num,
+  gv_vl_pu_fr3      TYPE  ty_num,
+  gv_vl_pu_bsx      TYPE  ty_num,
+  gv_vl_pu_ser      TYPE  ty_num,
+  gv_vl_pu_tot      TYPE  ty_num,
+
+
+*           Data accumulated by period
+  gv_per_gr         TYPE ty_num,
+  gv_per_gr_ic      TYPE ty_num,
+  gv_per_fr1        TYPE ty_num,
+  gv_per_fr3        TYPE ty_num,
+  gv_per_bsx        TYPE ty_num,
+  gv_per_ser        TYPE ty_num,
+
+
+  gv_qt_per         TYPE acdoca-msl,
+
+
+*           Data accumulated by product ( OVERALL )
+  gv_acum_gr        TYPE ty_num,
+  gv_acum_gr_ic     TYPE ty_num,
+  gv_acum_fr1       TYPE ty_num,
+  gv_acum_fr3       TYPE ty_num,
+  gv_acum_bsx       TYPE ty_num,
+  gv_acum_ser       TYPE ty_num,
+  gv_acum_tot       TYPE ty_num,
+
+  gv_qt_acum        TYPE acdoca-msl,
+  gv_qt_ini_per     TYPE acdoca-msl,
+
+  gv_vl_price       TYPE ty_num,
+  gv_vl_price_per   TYPE ty_num,
+
+  gv_vl_price_pu    TYPE ty_num,
+
+*       Variables for controlling actions
+
+  gv_ck_change_item TYPE char1,
+  gv_ck_change_per  TYPE char1,
+  gv_ck_change_acum TYPE char1,
+  gv_ck_wl          TYPE char1,
+  gv_period_low     TYPE acdoca-fiscyearper,
+  gv_timestamp      TYPE acdoca-timestamp,
+  gv_datetime       TYPE char20,
+
+
+  gv_factor         TYPE tcurx-currdec,
+  gv_factor_wsl     TYPE tcurx-currdec,
+  gv_currdec        TYPE tcurx-currdec,
+  gv_curkey         TYPE tcurx-currkey,
+
+  gv_1stcur         TYPE acdoca-rkcur,
+
+  gv_percent_gr     TYPE ty_num,
+  gv_percent_fr1    TYPE ty_num,
+  gv_percent_fr3    TYPE ty_num,
+  gv_percent_bsx    TYPE ty_num,
+  gv_percent_ser    TYPE ty_num,
+  gv_percent_sum    TYPE ty_num,
+
+  gv_source         TYPE char1.
+
+
+RANGES : gt_blart_delete FOR bkpf-blart.
+
+
+TYPES: BEGIN OF ty_avg,
+         type_rec TYPE acdoca-inv_mov_categ,
+         type     TYPE char2,
+         bukrs    TYPE acdoca-rbukrs,
+         werks    TYPE werks_d,
+         matnr    TYPE matnr,
+         gr       TYPE ty_num, "GR
+         wrx      TYPE ty_num, "GR
+         fr1      TYPE ty_num, "Freight
+         fr3      TYPE ty_num, "Cust
+         bsx      TYPE ty_num, "GRGI impact
+         ser      TYPE ty_num, "ser
+       END OF ty_avg.
+
+
+
+DATA : gv_avg    TYPE char1,
+       gv_avg_ck TYPE char1,
+       gt_avg    TYPE STANDARD TABLE OF ty_avg,
+       gs_avg    TYPE ty_avg.
+
+TYPES: BEGIN OF ty_vas_rel,
+         bukrs       TYPE acdoca-rbukrs,
+         belnr       TYPE acdoca-belnr,
+         gjahr       TYPE acdoca-gjahr,
+         werks       TYPE acdoca-werks,
+         matnr_pai   TYPE acdoca-matnr,
+         matnr_filho TYPE acdoca-matnr,
+       END OF ty_vas_rel.
+
+DATA: gt_vas_rel TYPE STANDARD TABLE OF ty_vas_rel,
+      gs_vas_rel TYPE ty_vas_rel.
+
+
+
+DATA: gv_xstring  TYPE xstring,
+      gv_filename TYPE string,
+      gv_fullpath TYPE string.
+
+TYPES: BEGIN OF ty_makt,
+         matnr TYPE makt-matnr,
+         maktx TYPE makt-maktx,
+       END OF ty_makt.
+
+DATA: gt_makt_hash    TYPE HASHED TABLE OF ty_makt WITH UNIQUE KEY matnr.
+
+DATA: gv_delta_mode     TYPE char1.
+DATA: gv_current_run_id TYPE y0000co_run_id.
+
+
+TYPES: BEGIN OF ty_currency_key,
+         bukrs TYPE acdoca-rbukrs,
+         werks TYPE acdoca-werks,
+         matnr TYPE acdoca-matnr,
+         rwcur TYPE acdoca-rwcur,
+       END OF ty_currency_key.
+
+TYPES: BEGIN OF ty_material_key,
+         bukrs TYPE acdoca-rbukrs,
+         werks TYPE acdoca-werks,
+         matnr TYPE acdoca-matnr,
+       END OF ty_material_key.
+
+TYPES: ty_mat_tab TYPE STANDARD TABLE OF ty_material_key  WITH DEFAULT KEY.
+TYPES: ty_cur_tab TYPE STANDARD TABLE OF y0000co_cogs_cur WITH DEFAULT KEY.
+
+TYPES: BEGIN OF ty_bukrs_werks,
+         bukrs TYPE bukrs,
+         werks TYPE werks_d,
+       END OF ty_bukrs_werks.
+
+TYPES: ty_period_tab TYPE STANDARD TABLE OF jahrper WITH DEFAULT KEY.
+
+TYPES: BEGIN OF ty_precision,
+         bukrs          TYPE bukrs,
+         werks          TYPE werks_d,
+         matnr          TYPE matnr,
+         bklas          TYPE bklas,
+         fiscyearper    TYPE jahrper,
+         ac_wrx         TYPE ty_num,
+         ac_wrx_ic      TYPE ty_num,
+         ac_fr1         TYPE ty_num,
+         ac_fr3         TYPE ty_num,
+         ac_bsx         TYPE ty_num,
+         ac_ser         TYPE ty_num,
+         ac_tot         TYPE ty_num,
+         tot_qtty       TYPE ty_num,
+         per_gr         TYPE ty_num,
+         per_gr_ic      TYPE ty_num,
+         per_fr1        TYPE ty_num,
+         per_fr3        TYPE ty_num,
+         per_bsx        TYPE ty_num,
+         per_ser        TYPE ty_num,
+         qt_per         TYPE acdoca-msl,
+         qt_ini_per     TYPE acdoca-msl,
+         qt_hpeinh      TYPE acdoca-hpeinh,
+         percent_gr     TYPE ty_num,
+         percent_fr1    TYPE ty_num,
+         percent_fr3    TYPE ty_num,
+         percent_bsx    TYPE ty_num,
+         percent_ser    TYPE ty_num,
+         last_timestamp TYPE acdoca-timestamp,
+         vl_per_gr      TYPE ty_num,
+         vl_per_fr1     TYPE ty_num,
+         vl_per_fr3     TYPE ty_num,
+         vl_per_bsx     TYPE ty_num,
+         vl_per_ser     TYPE ty_num,
+         vl_per_sum     TYPE ty_num,
+         vl_price       TYPE ty_num,
+         vl_price_per   TYPE ty_num,
+         vl_pu_gr       TYPE ty_num,
+         vl_pu_fr1      TYPE ty_num,
+         vl_pu_fr3      TYPE ty_num,
+         vl_pu_bsx      TYPE ty_num,
+         vl_pu_ser      TYPE ty_num,
+         vl_pu_tot      TYPE ty_num,
+       END OF ty_precision.
+
+TYPES: ty_result_tab TYPE STANDARD TABLE OF ty_result WITH DEFAULT KEY.
+
+TYPES: ty_cogs_table TYPE STANDARD TABLE OF y0000co_cogs WITH DEFAULT KEY.
+
+DATA: gt_precision TYPE STANDARD TABLE OF ty_precision.
+DATA: gt_blocked_wli TYPE STANDARD TABLE OF y0000co_cogs_wli.
+DATA: gv_reference_mode TYPE abap_bool.
+
+*Mirrors P_USERMD (ADMIN screen, see SCRX).
+*In Y0000CO_COGS (user), it always
+*remains at the initial value, as the program
+*does not have this screen parameter.
+
+DATA: gv_user_mode TYPE char1.
+DATA: gt_avg_excl TYPE STANDARD TABLE OF ty_material_key.
+
+DATA: gv_display_from TYPE jahrper,
+      gv_display_to   TYPE jahrper.
+DATA: gv_dbg_seq TYPE i.
+
+DATA: gv_dbgsav TYPE char1,
+      gv_dbgall TYPE char1,
+      gv_ref    TYPE char1.
+
+TYPES: BEGIN OF ty_bklas_range,
+         sign   TYPE c LENGTH 1,
+         option TYPE c LENGTH 2,
+         low    TYPE mbew-bklas,
+         high   TYPE mbew-bklas,
+       END OF ty_bklas_range.
+
+DATA: lt_bklas     TYPE STANDARD TABLE OF ty_bklas_range,
+      lt_bklas_raw TYPE STANDARD TABLE OF mbew-bklas.
+
+TYPES: BEGIN OF ty_bklas,
+         werks TYPE mbew-bwkey,
+         matnr TYPE mbew-matnr,
+         bklas TYPE mbew-bklas,
+       END OF ty_bklas.
+
+DATA gt_bklas TYPE HASHED TABLE OF ty_bklas
+              WITH UNIQUE KEY werks matnr.

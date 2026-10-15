@@ -1,0 +1,2773 @@
+*----------------------------------------------------------------------*
+* Description : Orchestration and persistence layer - Admin modes, job
+*                queue/chaining, period closing (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_F02
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Implements everything Y0000CO_COGS_ADMIN needs beyond the
+*  calculation engine itself: the six Admin modes (Save/Delete/Build
+*  Reference/Debug/User/Validation), the queue-chaining continuation
+*  logic used together with Y0000CO_COGS_SCHED/AUTORUN, and the
+*  official write to the Z tables.
+*
+*  Used as a shared INCLUDE by Y0000CO_COGS_ADMIN only.
+*
+*  Typical business use:
+*  Not run directly - always used as a shared INCLUDE.
+*
+*  Main Steps
+*  1. CHECK_PARAM_ADM validates the Admin-specific selection screen.
+*  2. EXECUTE_SAVE processes every eligible Company+Period candidate
+*     (status 'F', unless P_IGPER) via PROCESS_SAVE_CANDIDATE /
+*     PROCESS_SAVE_PLANT, running the engine in delta mode and writing via
+*     SAVE_COGS_OUTPUT.
+*  3. CLOSE_PERIOD_IF_COMPLETE promotes the period from 'F' to 'S' only
+*     once every worklist item for that RUN_ID succeeds.
+*  4. DISPATCH_NEXT_FROM_QUEUE continues a chained background run (called
+*     from CHECK_JOB_EXECUTION when P_CHAIN='X'), and
+*     DISPATCH_VALIDATION_ONLY triggers CKM3/CHECK for already-saved
+*     periods.
+*  5. EXECUTE_DELETE / DELETE_PERIOD_CASCADE and EXECUTE_BUILD_REFERENCE
+*     implement the remaining two modes.
+*
+*  Important technical notes from development:
+*  - DISPATCH_NEXT_FROM_QUEUE (this include) is distinct from
+*    DISPATCH_NEXT_FROM_QUEUE_LOCAL (Y0000CO_COGS_SCHED) - the local copy
+*    only kicks off the very first job per idle company; this include's
+*    copy is what actually continues a company's own chain after each job
+*    finishes.
+*  - ENSURE_PERIOD_READY exists here AND as an independent local copy in
+*    Y0000CO_COGS_SCHED - keep both in sync if the promotion rule
+*    changes.
+*  - Status 'S' = Saved is only reached via CLOSE_PERIOD_IF_COMPLETE,
+*    never set directly by EXECUTE_SAVE.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Include Y0000CO_COGS_F02
+*&---------------------------------------------------------------------*
+
+FORM apply_bklas_filter.
+
+  TYPES: BEGIN OF ty_bklas_range,
+           sign   TYPE c LENGTH 1,
+           option TYPE c LENGTH 2,
+           low    TYPE mbew-bklas,
+           high   TYPE mbew-bklas,
+         END OF ty_bklas_range.
+
+  DATA: lt_bklas     TYPE STANDARD TABLE OF ty_bklas_range,
+        lt_bklas_raw TYPE STANDARD TABLE OF mbew-bklas.
+
+  CHECK 1 > 2 .
+
+  SELECT bklas
+    FROM y0000co_cogs_bkl
+    INTO TABLE @lt_bklas_raw.
+
+  " empty _BKL = does not change anything
+  CHECK lt_bklas_raw[] IS NOT INITIAL.
+
+  LOOP AT lt_bklas_raw INTO DATA(ls_bklas_raw).
+    APPEND VALUE ty_bklas_range( sign = 'I' option = 'EQ' low = ls_bklas_raw ) TO lt_bklas.
+  ENDLOOP.
+
+  TYPES: BEGIN OF ty_wm,
+           werks TYPE werks_d,
+           matnr TYPE matnr,
+         END OF ty_wm.
+
+  TYPES: BEGIN OF ty_bwm,
+           bukrs TYPE bukrs,
+           werks TYPE werks_d,
+           matnr TYPE matnr,
+         END OF ty_bwm.
+
+  TYPES: BEGIN OF ty_doc_key,
+           bukrs   TYPE bukrs,
+           belnr   TYPE acdoca-belnr,
+           gjahr   TYPE acdoca-gjahr,
+           awitgrp TYPE acdoca-awitgrp,
+         END OF ty_doc_key.
+
+  TYPES: BEGIN OF ty_mbew_bklas,
+           werks TYPE werks_d,
+           matnr TYPE matnr,
+           bklas TYPE mbew-bklas,
+         END OF ty_mbew_bklas.
+
+  DATA: lt_distinct    TYPE STANDARD TABLE OF ty_wm,
+        lt_mbew        TYPE STANDARD TABLE OF ty_mbew_bklas,
+        lt_excl        TYPE STANDARD TABLE OF ty_wm,
+        lt_cls         TYPE STANDARD TABLE OF y0000co_cogs_cls,
+        lt_vas_docs    TYPE STANDARD TABLE OF ty_doc_key,
+        lt_child_wm    TYPE STANDARD TABLE OF ty_wm,
+        lt_v_matnr     TYPE STANDARD TABLE OF ty_bwm,
+        lt_acdoca_v    TYPE STANDARD TABLE OF acdoca,
+        lt_acdoca_cand TYPE STANDARD TABLE OF acdoca.
+
+  LOOP AT gt_acdoca INTO DATA(ls_acdoca_chk).
+    APPEND VALUE ty_wm( werks = ls_acdoca_chk-werks matnr = ls_acdoca_chk-matnr ) TO lt_distinct.
+  ENDLOOP.
+
+  SORT lt_distinct BY werks matnr.
+  DELETE ADJACENT DUPLICATES FROM lt_distinct COMPARING werks matnr.
+
+  CHECK lt_distinct[] IS NOT INITIAL.
+
+  " looks up the BKLAS for ALL materials in scope (not only those
+  " matching the list) - the keep/exclude decision is made
+  " material by material, comparing against the whitelist
+  SELECT matnr, bwkey AS werks, bklas
+    FROM mbew
+    INTO TABLE @lt_mbew
+    FOR ALL ENTRIES IN @lt_distinct
+    WHERE matnr = @lt_distinct-matnr
+      AND bwkey = @lt_distinct-werks.
+
+  SORT lt_mbew BY werks matnr.
+
+  " exclusion candidates = those that do NOT have a BKLAS in the
+  " whitelist (_BKL), including those with no MBEW row at all for
+  " that werks/matnr
+  LOOP AT lt_distinct INTO DATA(ls_distinct_chk).
+
+    READ TABLE lt_mbew INTO DATA(ls_mbew_chk)
+      WITH KEY werks = ls_distinct_chk-werks matnr = ls_distinct_chk-matnr
+      BINARY SEARCH.
+
+    DATA(lv_keep) = abap_false.
+
+    IF sy-subrc = 0 AND ls_mbew_chk-bklas IN lt_bklas.
+      lv_keep = abap_true.
+    ENDIF.
+
+    IF lv_keep = abap_false.
+      APPEND ls_distinct_chk TO lt_excl.
+    ENDIF.
+
+  ENDLOOP.
+
+  CHECK lt_excl[] IS NOT INITIAL.
+
+  SORT lt_excl BY werks matnr.
+
+  " --- Exception 1: material classified V or L (globally) -
+  "     never excluded, even if outside the whitelist ---
+
+  SELECT bukrs, werks, matnr, type_rec
+    FROM y0000co_cogs_cls
+    INTO TABLE @lt_cls
+    FOR ALL ENTRIES IN @lt_excl
+    WHERE werks = @lt_excl-werks
+      AND matnr = @lt_excl-matnr
+      AND ( type_rec = 'V' OR type_rec = 'L' ).
+
+  LOOP AT lt_cls INTO DATA(ls_cls).
+    DELETE lt_excl WHERE werks = ls_cls-werks AND matnr = ls_cls-matnr.
+  ENDLOOP.
+
+  CHECK lt_excl[] IS NOT INITIAL.
+
+  SORT lt_excl BY werks matnr.
+
+  " --- Exception 2: material is a CHILD of a VAS in ANY document
+  "     in history - never excluded, even if outside the whitelist,
+  "     regardless of global type_rec (it may be 'I') ---
+
+  SELECT bukrs, werks, matnr
+    FROM y0000co_cogs_cls
+    INTO CORRESPONDING FIELDS OF TABLE @lt_v_matnr
+    FOR ALL ENTRIES IN @lt_excl
+    WHERE werks    = @lt_excl-werks
+      AND type_rec = 'V'.
+
+  SORT lt_v_matnr BY werks matnr.
+  DELETE ADJACENT DUPLICATES FROM lt_v_matnr COMPARING werks matnr.
+
+  IF lt_v_matnr[] IS NOT INITIAL.
+
+    SELECT rbukrs, werks, matnr, belnr, gjahr, awitgrp
+      FROM acdoca
+      INTO CORRESPONDING FIELDS OF TABLE @lt_acdoca_v
+      FOR ALL ENTRIES IN @lt_v_matnr
+      WHERE rldnr  = '0L'
+        AND rbukrs = @lt_v_matnr-bukrs
+        AND werks  = @lt_v_matnr-werks
+        AND matnr  = @lt_v_matnr-matnr.
+
+    LOOP AT lt_acdoca_v INTO DATA(ls_acdoca_v).
+      APPEND VALUE ty_doc_key(
+        bukrs   = ls_acdoca_v-rbukrs
+        belnr   = ls_acdoca_v-belnr
+        gjahr   = ls_acdoca_v-gjahr
+        awitgrp = ls_acdoca_v-awitgrp
+      ) TO lt_vas_docs.
+    ENDLOOP.
+
+    SORT lt_vas_docs.
+    DELETE ADJACENT DUPLICATES FROM lt_vas_docs.
+
+    IF lt_vas_docs[] IS NOT INITIAL.
+
+      SELECT rbukrs, werks, matnr, belnr, gjahr, awitgrp
+        FROM acdoca
+        INTO CORRESPONDING FIELDS OF TABLE @lt_acdoca_cand
+        FOR ALL ENTRIES IN @lt_excl
+        WHERE rldnr  = '0L'
+          AND rbukrs = @s_bukrs-low
+          AND werks  = @lt_excl-werks
+          AND matnr  = @lt_excl-matnr.
+
+      LOOP AT lt_acdoca_cand INTO DATA(ls_acdoca_child).
+
+        READ TABLE lt_vas_docs TRANSPORTING NO FIELDS
+          WITH KEY bukrs   = ls_acdoca_child-rbukrs
+                   belnr   = ls_acdoca_child-belnr
+                   gjahr   = ls_acdoca_child-gjahr
+                   awitgrp = ls_acdoca_child-awitgrp
+          BINARY SEARCH.
+
+        IF sy-subrc = 0.
+          APPEND VALUE ty_wm( werks = ls_acdoca_child-werks matnr = ls_acdoca_child-matnr ) TO lt_child_wm.
+        ENDIF.
+
+      ENDLOOP.
+
+      SORT lt_child_wm BY werks matnr.
+      DELETE ADJACENT DUPLICATES FROM lt_child_wm COMPARING werks matnr.
+
+      LOOP AT lt_child_wm INTO DATA(ls_child).
+        DELETE lt_excl WHERE werks = ls_child-werks AND matnr = ls_child-matnr.
+      ENDLOOP.
+
+    ENDIF.
+
+  ENDIF.
+
+  CHECK lt_excl[] IS NOT INITIAL.
+
+  SORT lt_excl BY werks matnr.
+
+  " bulk removal from gt_acdoca
+  LOOP AT gt_acdoca INTO DATA(ls_final_check).
+
+    READ TABLE lt_excl TRANSPORTING NO FIELDS
+      WITH KEY werks = ls_final_check-werks matnr = ls_final_check-matnr
+      BINARY SEARCH.
+
+    IF sy-subrc = 0.
+      DELETE gt_acdoca.
+    ENDIF.
+
+  ENDLOOP.
+
+  " bulk removal from gt_result - kept in sync with gt_acdoca
+  LOOP AT gt_result INTO DATA(ls_result_final).
+
+    READ TABLE lt_excl TRANSPORTING NO FIELDS
+      WITH KEY werks = ls_result_final-werks matnr = ls_result_final-matnr
+      BINARY SEARCH.
+
+    IF sy-subrc = 0.
+      DELETE gt_result.
+    ENDIF.
+
+  ENDLOOP.
+
+  WRITE: / 'Y0000CO_COGS_BKL filter applied:', lines( lt_excl ), 'material(s) excluded (not in BKLAS whitelist, VAS/LAS and children protected).'.
+
+ENDFORM.
+
+FORM build_allocation_reference.
+
+  REFRESH s_period.
+
+  SELECT bukrs, werks, matnr
+    FROM y0000co_cogs_avg
+    INTO CORRESPONDING FIELDS OF TABLE @gt_avg_excl
+    WHERE bukrs IN @s_bukrs
+      AND werks IN @s_werks
+      AND matnr IN @s_matnr.
+
+  PERFORM check_authority.
+  PERFORM get_doc_type_description.
+  PERFORM prepare_param.
+
+  gv_delta_mode     = abap_true.
+  gv_reference_mode = abap_true.
+
+  PERFORM get_rateio.
+
+  gv_reference_mode = abap_false.
+
+ENDFORM.
+
+FORM build_classification_reference.
+
+  REFRESH s_period.
+
+  PERFORM check_authority.
+  PERFORM prepare_param.
+
+  CLEAR : gt_result, gt_result[], gt_acdoca, gt_acdoca[].
+  PERFORM get_data_ref.
+
+  CHECK gt_result[] IS NOT INITIAL.
+
+  DATA: lt_new_cls TYPE STANDARD TABLE OF y0000co_cogs_cls.
+
+  LOOP AT gt_result INTO DATA(ls_result).
+
+    APPEND VALUE y0000co_cogs_cls(
+      bukrs    = ls_result-bukrs
+      werks    = ls_result-werks
+      matnr    = ls_result-matnr
+      type_rec = ls_result-type_rec
+    ) TO lt_new_cls.
+
+  ENDLOOP.
+
+  MODIFY y0000co_cogs_cls FROM TABLE lt_new_cls.
+
+  COMMIT WORK.
+
+  WRITE: / 'Y0000CO_COGS_CLS:', lines( lt_new_cls ), 'record(s) inserted/updated.'.
+
+ENDFORM.
+
+FORM build_currency_reference.
+
+  DATA: lt_existing TYPE ty_mat_tab,
+        lt_distinct TYPE STANDARD TABLE OF ty_currency_key,
+        lt_single   TYPE ty_cur_tab,
+        lt_multi    TYPE ty_mat_tab,
+        lt_resolved TYPE ty_cur_tab.
+
+  SELECT bukrs, werks, matnr
+    FROM y0000co_cogs_cur
+    INTO CORRESPONDING FIELDS OF TABLE @lt_existing
+    WHERE bukrs IN @s_bukrs
+      AND werks IN @s_werks
+      AND matnr IN @s_matnr.
+
+  SELECT DISTINCT rbukrs AS bukrs, werks, matnr, rwcur
+    FROM acdoca
+    INTO TABLE @lt_distinct
+    WHERE rbukrs  IN @s_bukrs
+      AND werks   IN @s_werks
+      AND matnr   IN @s_matnr
+      AND ( blart = 'WE' OR blart = 'WN' )
+      AND mlptyp <> 'VL'
+      AND mlptyp <> 'BL'
+      AND mlptyp <> ''.
+
+  LOOP AT lt_existing INTO DATA(ls_existing).
+    DELETE lt_distinct
+      WHERE bukrs = ls_existing-bukrs
+        AND werks = ls_existing-werks
+        AND matnr = ls_existing-matnr.
+  ENDLOOP.
+
+  CHECK lt_distinct[] IS NOT INITIAL.
+
+  SORT lt_distinct BY bukrs werks matnr rwcur.
+
+  DATA: lv_bukrs TYPE acdoca-rbukrs,
+        lv_werks TYPE acdoca-werks,
+        lv_matnr TYPE acdoca-matnr,
+        lv_count TYPE i,
+        lv_last  TYPE acdoca-rwcur.
+
+  LOOP AT lt_distinct INTO DATA(ls_distinct).
+
+    IF ls_distinct-bukrs <> lv_bukrs OR ls_distinct-werks <> lv_werks OR ls_distinct-matnr <> lv_matnr.
+
+      IF lv_matnr IS NOT INITIAL.
+        PERFORM close_currency_group
+          USING lv_bukrs lv_werks lv_matnr lv_count lv_last
+          CHANGING lt_single lt_multi.
+      ENDIF.
+
+      lv_bukrs = ls_distinct-bukrs.
+      lv_werks = ls_distinct-werks.
+      lv_matnr = ls_distinct-matnr.
+      lv_count = 0.
+
+    ENDIF.
+
+    lv_count = lv_count + 1.
+    lv_last  = ls_distinct-rwcur.
+
+  ENDLOOP.
+
+  IF lv_matnr IS NOT INITIAL.
+    PERFORM close_currency_group
+      USING lv_bukrs lv_werks lv_matnr lv_count lv_last
+      CHANGING lt_single lt_multi.
+  ENDIF.
+
+  IF lt_multi[] IS NOT INITIAL.
+    PERFORM resolve_first_currency USING lt_multi CHANGING lt_resolved.
+  ENDIF.
+
+  PERFORM save_currency_reference USING lt_single lt_resolved.
+
+ENDFORM.
+
+
+FORM build_family_reference.
+
+  TYPES: BEGIN OF ty_doc_key,
+           bukrs   TYPE bukrs,
+           belnr   TYPE acdoca-belnr,
+           gjahr   TYPE acdoca-gjahr,
+           awitgrp TYPE acdoca-awitgrp,
+         END OF ty_doc_key.
+
+  TYPES: BEGIN OF ty_wm,
+           werks TYPE werks_d,
+           matnr TYPE matnr,
+         END OF ty_wm.
+
+  DATA: lt_v_matnr  TYPE STANDARD TABLE OF ty_wm,
+        lt_vas_docs TYPE STANDARD TABLE OF ty_doc_key,
+        lt_new_fam  TYPE STANDARD TABLE OF y0000co_cogs_fam.
+
+  " V-roots already classified, straight from gt_result - no new SELECT
+  LOOP AT gt_result INTO DATA(ls_result_v) WHERE type_rec = 'V'.
+    APPEND VALUE ty_wm( werks = ls_result_v-werks matnr = ls_result_v-matnr ) TO lt_v_matnr.
+  ENDLOOP.
+
+  SORT lt_v_matnr BY werks matnr.
+  DELETE ADJACENT DUPLICATES FROM lt_v_matnr COMPARING werks matnr.
+
+  CHECK lt_v_matnr[] IS NOT INITIAL.
+
+  " documents where a V appears as the root - straight from gt_acdoca,
+  " already loaded in memory
+  LOOP AT gt_acdoca INTO DATA(ls_acdoca_v).
+
+    READ TABLE lt_v_matnr TRANSPORTING NO FIELDS
+      WITH KEY werks = ls_acdoca_v-werks matnr = ls_acdoca_v-matnr
+      BINARY SEARCH.
+
+    CHECK sy-subrc = 0.
+
+    APPEND VALUE ty_doc_key(
+      bukrs   = ls_acdoca_v-rbukrs
+      belnr   = ls_acdoca_v-belnr
+      gjahr   = ls_acdoca_v-gjahr
+      awitgrp = ls_acdoca_v-awitgrp
+    ) TO lt_vas_docs.
+
+  ENDLOOP.
+
+  SORT lt_vas_docs.
+  DELETE ADJACENT DUPLICATES FROM lt_vas_docs.
+
+  CHECK lt_vas_docs[] IS NOT INITIAL.
+
+  " for each gt_acdoca row that belongs to a VAS document,
+  " builds the item-root pair - again, no new SELECT, just a LOOP
+  " over the table already loaded
+  LOOP AT gt_acdoca INTO DATA(ls_acdoca_item).
+
+    READ TABLE lt_vas_docs TRANSPORTING NO FIELDS
+      WITH KEY bukrs   = ls_acdoca_item-rbukrs
+               belnr   = ls_acdoca_item-belnr
+               gjahr   = ls_acdoca_item-gjahr
+               awitgrp = ls_acdoca_item-awitgrp
+      BINARY SEARCH.
+
+    CHECK sy-subrc = 0.
+
+    " finds out which is the root of THIS specific document
+    READ TABLE gt_acdoca INTO DATA(ls_root_of_doc)
+      WITH KEY rbukrs  = ls_acdoca_item-rbukrs
+               belnr   = ls_acdoca_item-belnr
+               gjahr   = ls_acdoca_item-gjahr
+               awitgrp = ls_acdoca_item-awitgrp
+               awitem  = ls_acdoca_item-awitgrp.  " raiz: awitem = awitgrp
+
+    CHECK sy-subrc = 0.
+    CHECK ls_acdoca_item-matnr <> ls_root_of_doc-matnr.
+
+    APPEND VALUE y0000co_cogs_fam(
+      bukrs      = ls_acdoca_item-rbukrs
+      werks      = ls_acdoca_item-werks
+      matnr_item = ls_acdoca_item-matnr
+      matnr_root = ls_root_of_doc-matnr
+    ) TO lt_new_fam.
+
+  ENDLOOP.
+
+  SORT lt_new_fam BY bukrs werks matnr_item matnr_root.
+  DELETE ADJACENT DUPLICATES FROM lt_new_fam COMPARING bukrs werks matnr_item matnr_root.
+
+  CHECK lt_new_fam[] IS NOT INITIAL.
+
+  MODIFY y0000co_cogs_fam FROM TABLE lt_new_fam.
+  COMMIT WORK.
+
+  WRITE: / 'Y0000CO_COGS_FAM:', lines( lt_new_fam ), 'relação(ões) construída(s) (via gt_acdoca em memória).'.
+
+ENDFORM.
+
+FORM build_reference_data USING p_ref_type TYPE char4.
+
+  CASE p_ref_type.
+    WHEN 'CLS'.
+      PERFORM build_classification_reference.
+      PERFORM build_family_reference.
+    WHEN 'CUR'.
+      PERFORM build_currency_reference.
+    WHEN 'AVG'.
+      PERFORM build_allocation_reference.
+  ENDCASE.
+
+ENDFORM.
+
+FORM check_cls_coverage CHANGING pv_missing_count TYPE i.
+
+  TYPES: BEGIN OF ty_bwm,
+           bukrs TYPE bukrs,
+           werks TYPE werks_d,
+           matnr TYPE matnr,
+         END OF ty_bwm.
+
+  DATA: lt_we_matnr TYPE STANDARD TABLE OF ty_bwm,
+        lt_cls      TYPE STANDARD TABLE OF ty_bwm.
+
+  CLEAR pv_missing_count.
+
+  SELECT DISTINCT rbukrs AS bukrs, werks, matnr
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_we_matnr
+    WHERE rldnr  = '0L'
+      AND blart  = 'WE'
+      AND rbukrs IN @s_bukrs
+      AND werks  IN @s_werks
+      AND matnr  IN @s_matnr.
+
+  CHECK lt_we_matnr[] IS NOT INITIAL.
+
+  SELECT bukrs, werks, matnr
+    FROM y0000co_cogs_cls
+    INTO CORRESPONDING FIELDS OF TABLE @lt_cls
+    FOR ALL ENTRIES IN @lt_we_matnr
+    WHERE bukrs = @lt_we_matnr-bukrs
+      AND werks = @lt_we_matnr-werks
+      AND matnr = @lt_we_matnr-matnr.
+
+  SORT lt_cls BY bukrs werks matnr.
+
+  LOOP AT lt_we_matnr INTO DATA(ls_we).
+
+    READ TABLE lt_cls TRANSPORTING NO FIELDS
+      WITH KEY bukrs = ls_we-bukrs werks = ls_we-werks matnr = ls_we-matnr
+      BINARY SEARCH.
+
+    IF sy-subrc <> 0.
+      pv_missing_count = pv_missing_count + 1.
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+FORM check_job_execution.
+
+  IF p_chain = 'X'.
+
+    PERFORM dispatch_next_from_queue USING p_qseq.
+
+    SELECT SINGLE bukrs, fiscyearper
+      FROM y0000co_cogs_que
+      INTO @DATA(ls_finished_item)
+      WHERE seq_id = @p_qseq.
+
+    IF sy-subrc = 0.
+      PERFORM dispatch_if_last_pending USING ls_finished_item-bukrs ls_finished_item-fiscyearper.
+    ENDIF.
+
+  ELSEIF p_bldseq IS NOT INITIAL.
+    PERFORM dispatch_after_build USING p_bldseq.
+  ENDIF.
+
+ENDFORM.
+
+
+FORM check_param_adm.
+
+  IF lines( s_period ) > 1.
+    MESSAGE i398(00) WITH 'Enter only a Period/Year date range'.
+*    EXIT.
+    RETURN.
+  ENDIF.
+
+  IF lines( s_period ) = 0.
+    MESSAGE i398(00) WITH 'Enter at least a Period/Year date range'.
+*    EXIT.
+    RETURN.
+  ENDIF.
+
+
+  IF p_chain <> 'X' AND p_bldseq IS INITIAL AND p_runleg <> 'X'
+   AND ( s_bukrs[] IS INITIAL OR s_werks[] IS INITIAL ) AND p_dbg = ''.
+    MESSAGE i398(00) WITH 'Enter BUKRS and WERKS (required in Admin) !!!'.
+*    EXIT.
+    RETURN.
+  ENDIF.
+
+  gv_ref = p_ref.
+
+  " Espelha o parametro de tela (existente somente no ADMIN) na variavel
+  " global GV_USER_MODE, usada por forms comuns em Y0000CO_COGS_F01
+  " (ex.: APPLY_CARRYFORWARD, PROCESS_PENDING_PERIODS).
+  gv_user_mode = p_usermd.
+
+
+ENDFORM.
+
+FORM check_ref_tables_not_empty
+  USING    p_bukrs TYPE bukrs
+           p_werks TYPE werks_d
+  CHANGING pv_ok   TYPE abap_bool.
+
+  DATA: lv_cnt_cls TYPE i,
+        lv_cnt_cur TYPE i,
+        lv_cnt_avg TYPE i.
+
+  pv_ok = abap_true.
+
+  SELECT COUNT(*) FROM y0000co_cogs_cls
+    WHERE bukrs = @p_bukrs AND werks = @p_werks
+    INTO @lv_cnt_cls.
+
+  SELECT COUNT(*) FROM y0000co_cogs_cur
+    WHERE bukrs = @p_bukrs AND werks = @p_werks
+    INTO @lv_cnt_cur.
+
+  SELECT COUNT(*) FROM y0000co_cogs_avg
+    WHERE bukrs = @p_bukrs AND werks = @p_werks
+    INTO @lv_cnt_avg.
+
+  IF lv_cnt_cls = 0.
+    WRITE: / 'ERROR: Y0000CO_COGS_CLS has no record for', p_bukrs, p_werks, '- run Build Reference (CLS) first.'.
+    pv_ok = abap_false.
+  ENDIF.
+
+  IF lv_cnt_cur = 0.
+    WRITE: / 'ERROR: Y0000CO_COGS_CUR has no record for', p_bukrs, p_werks, '- run Build Reference (CUR) first.'.
+    pv_ok = abap_false.
+  ENDIF.
+
+  IF lv_cnt_avg = 0.
+    WRITE: / 'ERROR: Y0000CO_COGS_AVG has no record for', p_bukrs, p_werks, '- run Build Reference (AVG) first.'.
+    pv_ok = abap_false.
+  ENDIF.
+
+ENDFORM.
+
+FORM close_currency_group
+  USING    p_bukrs TYPE acdoca-rbukrs
+           p_werks TYPE acdoca-werks
+           p_matnr TYPE acdoca-matnr
+           p_count TYPE i
+           p_curr  TYPE acdoca-rwcur
+  CHANGING p_single TYPE ty_cur_tab
+           p_multi  TYPE ty_mat_tab.
+
+  IF p_count = 1.
+    APPEND VALUE y0000co_cogs_cur(
+      bukrs = p_bukrs werks = p_werks matnr = p_matnr rkcur = p_curr
+    ) TO p_single.
+  ELSE.
+    APPEND VALUE ty_material_key(
+      bukrs = p_bukrs werks = p_werks matnr = p_matnr
+    ) TO p_multi.
+  ENDIF.
+
+ENDFORM.
+
+FORM close_period_if_complete
+  USING p_bukrs  TYPE bukrs
+        p_period TYPE jahrper
+        p_run_id TYPE y0000co_run_id.
+
+  DATA: lv_total_count   TYPE i,
+        lv_pending_count TYPE i,
+        lv_close_msg     TYPE string.
+
+  SELECT COUNT(*)
+    FROM y0000co_cogs_wli
+    WHERE run_id = @p_run_id
+    INTO @lv_total_count.
+
+  IF lv_total_count = 0.
+
+    " Nenhum registro foi gravado na worklist para este RUN_ID,
+    " even though plants with ACDOCA data exist (already confirmed
+    " earlier, in process_save_candidate, via lt_plants). Does not mark
+    " as completed - registers the RUN as an error, so as not to mask
+    " a filter (e.g. the BKL rule) that zeroed out the entire result
+    " for the period.
+    lv_close_msg =
+      |Period { p_bukrs }/{ p_period }: no worklist record generated - check if a filter (e.g. BKL) excluded all materials.|.
+
+    UPDATE y0000co_cogs_run
+      SET status  = 'E'
+          aedat   = sy-datum
+          aezet   = sy-uzeit
+          log_txt = lv_close_msg
+      WHERE run_id = p_run_id.
+
+    COMMIT WORK.
+
+    RETURN.
+
+  ENDIF.
+
+  SELECT COUNT(*)
+    FROM y0000co_cogs_wli
+    WHERE run_id = @p_run_id
+      AND status <> 'S'
+    INTO @lv_pending_count.
+
+  IF lv_pending_count = 0.
+    UPDATE y0000co_cogs_per
+      SET status = 'S'
+          run_id = p_run_id
+      WHERE bukrs       = p_bukrs
+        AND fiscyearper = p_period.
+  ENDIF.
+
+  COMMIT WORK.
+
+ENDFORM.
+
+
+FORM delete_period_cascade
+  USING    p_bukrs           TYPE bukrs
+           p_period_from     TYPE jahrper
+           p_backup          TYPE abap_bool
+           p_username        TYPE usnam
+  CHANGING p_deletion_run_id TYPE y0000co_run_id
+           p_deleted_count   TYPE i
+           p_subrc           TYPE sy-subrc.
+
+  DATA: lt_cascade_periods TYPE STANDARD TABLE OF jahrper,
+        lt_cogs_to_delete  TYPE ty_cogs_table,
+        lt_cogs_backup     TYPE STANDARD TABLE OF y0000co_cogs_del,
+        lv_timestamp       TYPE timestamp.
+
+  CLEAR: p_deleted_count, p_subrc.
+  CLEAR: lt_cascade_periods[], lt_cogs_to_delete[], lt_cogs_backup[].
+
+  PERFORM generate_run_id CHANGING p_deletion_run_id.
+
+  SELECT fiscyearper
+    FROM y0000co_cogs_per
+    WHERE bukrs       = @p_bukrs
+      AND fiscyearper >= @p_period_from
+      AND status      = 'S'
+    ORDER BY fiscyearper ASCENDING
+    INTO TABLE @lt_cascade_periods.
+
+  IF lt_cascade_periods[] IS INITIAL.
+    p_subrc = 4.
+    MESSAGE |No saved period found for { p_bukrs } from { p_period_from } onward - nothing to delete.| TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  SELECT *
+     FROM y0000co_cogs
+     FOR ALL ENTRIES IN @lt_cascade_periods
+     WHERE bukrs       = @p_bukrs
+       AND werks       IN @s_werks
+       AND matnr       IN @s_matnr
+       AND fiscyearper = @lt_cascade_periods-table_line
+     INTO TABLE @lt_cogs_to_delete.
+
+  IF lt_cogs_to_delete[] IS INITIAL.
+    p_subrc = 4.
+    MESSAGE |Periods marked as Saved in Y0000CO_COGS_PER, but no rows found in Y0000CO_COGS for { p_bukrs } - check for inconsistency.| TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  GET TIME STAMP FIELD lv_timestamp.
+
+  IF p_backup = abap_true.
+
+    LOOP AT lt_cogs_to_delete ASSIGNING FIELD-SYMBOL(<fs_cogs>).
+
+      APPEND INITIAL LINE TO lt_cogs_backup ASSIGNING FIELD-SYMBOL(<fs_delete_line>).
+      MOVE-CORRESPONDING <fs_cogs> TO <fs_delete_line>.
+
+      <fs_delete_line>-del_run_id      = p_deletion_run_id.
+      <fs_delete_line>-deleted_by      = p_username.
+      <fs_delete_line>-deleted_at      = lv_timestamp.
+      <fs_delete_line>-original_run_id = <fs_cogs>-run_id.
+
+    ENDLOOP.
+
+    INSERT y0000co_cogs_del FROM TABLE lt_cogs_backup.
+
+  ENDIF.
+
+  DELETE y0000co_cogs FROM TABLE lt_cogs_to_delete.
+  p_deleted_count = lines( lt_cogs_to_delete ).
+
+  UPDATE y0000co_cogs_per
+    SET status = 'C'
+        run_id = 0
+    WHERE bukrs       = p_bukrs
+      AND fiscyearper >= p_period_from
+      AND status      = 'S'.
+
+  COMMIT WORK.
+
+  p_subrc = 0.
+
+ENDFORM.
+
+FORM dispatch_after_build USING p_seq TYPE i.
+
+  SELECT SINGLE bukrs, fiscyearper
+    FROM y0000co_cogs_que
+    INTO @DATA(ls_item)
+    WHERE seq_id = @p_seq.
+
+  CHECK sy-subrc = 0.
+
+  DATA: lv_ready TYPE abap_bool.
+
+  PERFORM ensure_period_ready USING ls_item-bukrs ls_item-fiscyearper CHANGING lv_ready.
+
+  IF lv_ready = abap_false.
+    UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = p_seq.
+    COMMIT WORK.
+    RETURN.
+  ENDIF.
+
+  " status is already 'R' from before the Build - goes straight to the actual Save
+  PERFORM submit_chained_job USING ls_item-bukrs ls_item-fiscyearper p_seq.
+
+ENDFORM.
+
+FORM dispatch_check_validation USING p_bukrs  TYPE bukrs
+                                      p_period TYPE jahrper
+                                      p_i_prcdif TYPE p
+                                      p_i_valtol TYPE p.
+
+  DELETE FROM y0000co_cogs_ick
+    WHERE bukrs       = p_bukrs
+      AND fiscyearper = p_period.
+  COMMIT WORK.
+
+  DATA: lt_types TYPE STANDARD TABLE OF char2.
+
+  lt_types = VALUE #(
+    ( '01' ) ( '02' ) ( '03' ) ( '04' ) ( '05' ) ( '06' )
+    ( '07' ) ( '08' ) ( '09' ) ( '10' ) ( '11' ) ( '12' )
+  ).
+
+  LOOP AT lt_types INTO DATA(lv_type).
+
+    DATA: lv_jobname  TYPE tbtcjob-jobname,
+          lv_jobcount TYPE tbtcjob-jobcount,
+          lv_t01      TYPE char1, lv_t02 TYPE char1, lv_t03 TYPE char1,
+          lv_t04      TYPE char1, lv_t05 TYPE char1, lv_t06 TYPE char1,
+          lv_t07      TYPE char1, lv_t08 TYPE char1, lv_t09 TYPE char1,
+          lv_t10      TYPE char1, lv_t11 TYPE char1, lv_t12 TYPE char1.
+
+    CLEAR: lv_t01, lv_t02, lv_t03, lv_t04, lv_t05, lv_t06,
+           lv_t07, lv_t08, lv_t09, lv_t10, lv_t11, lv_t12.
+
+    CASE lv_type.
+      WHEN '01'. lv_t01 = 'X'.
+      WHEN '02'. lv_t02 = 'X'.
+      WHEN '03'. lv_t03 = 'X'.
+      WHEN '04'. lv_t04 = 'X'.
+      WHEN '05'. lv_t05 = 'X'.
+      WHEN '06'. lv_t06 = 'X'.
+      WHEN '07'. lv_t07 = 'X'.
+      WHEN '08'. lv_t08 = 'X'.
+      WHEN '09'. lv_t09 = 'X'.
+      WHEN '10'. lv_t10 = 'X'.
+      WHEN '11'. lv_t11 = 'X'.
+      WHEN '12'. lv_t12 = 'X'.
+    ENDCASE.
+
+    lv_jobname = |Y0000COGS_{ p_bukrs }_{ p_period }_CHK_T{ lv_type }|.
+
+    CALL FUNCTION 'JOB_OPEN'
+      EXPORTING
+        jobname          = lv_jobname
+      IMPORTING
+        jobcount         = lv_jobcount
+      EXCEPTIONS
+        cant_create_job  = 1
+        invalid_job_data = 2
+        jobname_missing  = 3
+        OTHERS           = 4.
+
+    CHECK sy-subrc = 0.
+
+    SUBMIT y0000co_cogs_check
+      WITH s_bukrs  EQ p_bukrs
+      WITH s_period EQ p_period
+      WITH p_save   = 'X'
+      WITH p_delick = ''
+      WITH p_prcdif = p_i_prcdif
+      WITH p_valtol = p_i_valtol
+      WITH p_t01 = lv_t01
+      WITH p_t02 = lv_t02
+      WITH p_t03 = lv_t03
+      WITH p_t04 = lv_t04
+      WITH p_t05 = lv_t05
+      WITH p_t06 = lv_t06
+      WITH p_t07 = lv_t07
+      WITH p_t08 = lv_t08
+      WITH p_t09 = lv_t09
+      WITH p_t10 = lv_t10
+      WITH p_t11 = lv_t11
+      WITH p_t12 = lv_t12
+      VIA JOB lv_jobname NUMBER lv_jobcount
+      AND RETURN.
+
+    CALL FUNCTION 'JOB_CLOSE'
+      EXPORTING
+        jobcount             = lv_jobcount
+        jobname              = lv_jobname
+        strtimmed            = 'X'
+      EXCEPTIONS
+        cant_start_immediate = 1
+        invalid_startdate    = 2
+        jobname_missing      = 3
+        job_close_failed     = 4
+        job_nosteps          = 5
+        job_notex            = 6
+        lock_failed          = 7
+        OTHERS               = 8.
+
+  ENDLOOP.
+
+ENDFORM.
+
+FORM dispatch_validation_only.
+
+  DATA: lt_periods TYPE STANDARD TABLE OF y0000co_cogs_per.
+
+  SELECT *
+    FROM y0000co_cogs_per
+    INTO TABLE @lt_periods
+    WHERE bukrs       IN @s_bukrs
+      AND fiscyearper IN @s_period
+      AND status      = 'S'.
+
+  IF lt_periods[] IS INITIAL.
+    MESSAGE 'No saved (S) period found in the given scope' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_periods INTO DATA(ls_period).
+
+    IF p_valck3 = 'X'.
+      PERFORM dispatch_ckm3_validation IN PROGRAM y0000co_cogs_admin
+        USING ls_period-bukrs ls_period-fiscyearper
+        IF FOUND.
+    ENDIF.
+
+    IF p_valchk = 'X'.
+      PERFORM dispatch_check_validation IN PROGRAM y0000co_cogs_admin
+        USING ls_period-bukrs ls_period-fiscyearper p_prcdif p_valtol
+        IF FOUND.
+    ENDIF.
+
+  ENDLOOP.
+
+  IF sy-batch = abap_true.
+    WRITE: / lines( lt_periods ), 'period(s) - validation dispatched.'.
+  ELSE.
+    MESSAGE |{ lines( lt_periods ) } period(s) - validation dispatched.| TYPE 'I'.
+  ENDIF.
+
+ENDFORM.
+
+
+FORM dispatch_ckm3_validation USING p_bukrs  TYPE bukrs
+                                     p_period TYPE jahrper.
+
+  DATA: lv_jobname  TYPE tbtcjob-jobname,
+        lv_jobcount TYPE tbtcjob-jobcount.
+
+  lv_jobname = |Y0000COGS_{ p_bukrs }_{ p_period }_CKM3N|.
+
+  CALL FUNCTION 'JOB_OPEN'
+    EXPORTING
+      jobname          = lv_jobname
+    IMPORTING
+      jobcount         = lv_jobcount
+    EXCEPTIONS
+      cant_create_job  = 1
+      invalid_job_data = 2
+      jobname_missing  = 3
+      OTHERS           = 4.
+
+  CHECK sy-subrc = 0.
+
+  SUBMIT y0000co_cogs_ckm3
+    WITH s_bukrs  EQ p_bukrs
+    WITH s_period EQ p_period
+    WITH p_save   = 'X'
+    WITH p_green  = ''
+    WITH p_yellow = ''
+    WITH p_red    = 'X'
+    WITH p_carry  = ''
+    VIA JOB lv_jobname NUMBER lv_jobcount
+    AND RETURN.
+
+  CALL FUNCTION 'JOB_CLOSE'
+    EXPORTING
+      jobcount             = lv_jobcount
+      jobname              = lv_jobname
+      strtimmed            = 'X'
+    EXCEPTIONS
+      cant_start_immediate = 1
+      invalid_startdate    = 2
+      jobname_missing      = 3
+      job_close_failed     = 4
+      job_nosteps          = 5
+      job_notex            = 6
+      lock_failed          = 7
+      OTHERS               = 8.
+
+ENDFORM.
+
+FORM dispatch_if_last_pending USING p_bukrs TYPE bukrs p_period TYPE jahrper.
+
+  DATA: lv_pending TYPE abap_bool.
+
+  CLEAR lv_pending.
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_que
+    INTO @lv_pending
+    WHERE bukrs  = @p_bukrs
+      AND ( status = 'Q' OR status = 'R' ).
+
+  " if there is still something pending (including THIS very item,
+  " which is normally still 'R' at this point - which is why we don't
+  " filter by seq_id/period here, only the existence of ANY pending
+  " item besides itself) - it's not the last one, exits without dispatching
+  CHECK lv_pending = abap_false.
+
+  PERFORM dispatch_pending_validation USING p_bukrs p_period.
+
+ENDFORM.
+
+FORM dispatch_next_from_queue USING p_current_seq TYPE i.
+
+  DATA: lv_finished_bukrs TYPE bukrs,
+        lv_ready          TYPE abap_bool.
+
+  IF p_current_seq IS NOT INITIAL.
+
+    SELECT SINGLE bukrs, fiscyearper
+      FROM y0000co_cogs_que
+      INTO @DATA(ls_current)
+      WHERE seq_id = @p_current_seq.
+
+    IF sy-subrc = 0.
+
+      lv_finished_bukrs = ls_current-bukrs.
+
+      DATA(lv_final_status) = 'E'.
+
+      IF gv_current_run_id IS NOT INITIAL.
+
+        SELECT SINGLE status
+          FROM y0000co_cogs_run
+          INTO @DATA(lv_run_status)
+          WHERE run_id = @gv_current_run_id.
+
+        IF sy-subrc = 0 AND lv_run_status = 'S'.
+          lv_final_status = 'S'.
+        ENDIF.
+
+      ENDIF.
+
+      UPDATE y0000co_cogs_que
+         SET status = @lv_final_status,
+             run_id = @gv_current_run_id
+       WHERE seq_id = @p_current_seq.
+
+      COMMIT WORK.
+
+      PERFORM record_execution_duration USING p_current_seq.
+
+    ENDIF.
+
+  ENDIF.
+
+  CHECK lv_finished_bukrs IS NOT INITIAL.
+
+  SELECT *
+    FROM y0000co_cogs_que
+    INTO TABLE @DATA(lt_next)
+    UP TO 1 ROWS
+    WHERE bukrs  = @lv_finished_bukrs
+      AND status = 'Q'
+    ORDER BY seq_id ASCENDING.
+
+  READ TABLE lt_next INTO DATA(ls_next) INDEX 1.
+
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+
+  PERFORM ensure_period_ready USING ls_next-bukrs ls_next-fiscyearper CHANGING lv_ready.
+
+  IF lv_ready = abap_false.
+
+    UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = ls_next-seq_id.
+    COMMIT WORK.
+
+    PERFORM skip_and_dispatch_next USING lv_finished_bukrs.
+    RETURN.
+
+  ENDIF.
+
+  DATA(lv_started_at) = VALUE timestamp( ).
+  GET TIME STAMP FIELD lv_started_at.
+
+  UPDATE y0000co_cogs_que
+     SET status     = 'R'
+         started_at = lv_started_at
+   WHERE seq_id = ls_next-seq_id.
+  COMMIT WORK.
+
+  PERFORM submit_chained_job USING ls_next-bukrs ls_next-fiscyearper ls_next-seq_id.
+
+ENDFORM.
+
+FORM dispatch_pending_validation USING p_bukrs TYPE bukrs p_period TYPE jahrper.
+
+  DATA: lv_dummy TYPE i.
+
+  " atomic claim: only ONE concurrent call can effectively change
+  " VALIDATED from '' to 'X' for the same bukrs+period - the other
+  " sees sy-dbcnt=0 and gives up, without duplicating
+  UPDATE y0000co_cogs_per
+     SET validated = 'X'
+   WHERE bukrs       = p_bukrs
+     AND fiscyearper = p_period
+     AND validated   <> 'X'.
+
+  COMMIT WORK.
+
+  IF sy-dbcnt = 0.
+    RETURN.
+  ENDIF.
+
+  IF p_valck3 = 'X'.
+    PERFORM dispatch_ckm3_validation USING p_bukrs p_period.
+  ENDIF.
+
+  IF p_valchk = 'X'.
+    PERFORM dispatch_check_validation USING p_bukrs p_period p_prcdif p_valtol.
+  ENDIF.
+
+ENDFORM.
+
+FORM ensure_period_ready
+  USING    p_bukrs  TYPE bukrs
+           p_period TYPE jahrper
+  CHANGING p_ready  TYPE abap_bool.
+
+  CLEAR p_ready.
+
+  SELECT SINGLE status
+    FROM y0000co_cogs_per
+    INTO @DATA(lv_status)
+    WHERE bukrs       = @p_bukrs
+      AND fiscyearper = @p_period.
+
+  IF sy-subrc <> 0.
+
+    DATA(ls_new_per) = VALUE y0000co_cogs_per(
+      bukrs       = p_bukrs
+      fiscyearper = p_period
+      status      = 'O'
+    ).
+
+    INSERT y0000co_cogs_per FROM ls_new_per.
+    COMMIT WORK.
+
+    lv_status = 'O'.
+
+  ENDIF.
+
+  CASE lv_status.
+
+    WHEN 'S'.
+      p_ready = abap_false.
+
+    WHEN 'C'.
+      p_ready = abap_true.
+
+    WHEN 'O'.
+
+      DATA(lv_msg) = VALUE string( ).
+      PERFORM validate_sequence_local USING p_bukrs p_period CHANGING lv_msg.
+
+      IF lv_msg IS NOT INITIAL.
+        p_ready = abap_false.
+        RETURN.
+      ENDIF.
+
+      GET TIME STAMP FIELD DATA(lv_ts).
+
+      UPDATE y0000co_cogs_per
+        SET status    = 'C'
+            closed_by = sy-uname
+            closed_at = lv_ts
+        WHERE bukrs       = p_bukrs
+          AND fiscyearper = p_period.
+
+      COMMIT WORK.
+
+      p_ready = abap_true.
+
+    WHEN OTHERS.
+      p_ready = abap_false.
+
+  ENDCASE.
+
+ENDFORM.
+
+FORM execute_build_reference.
+
+  IF p_confr IS INITIAL.
+    MESSAGE 'Check "Confirm build" to proceed' TYPE 'E'.
+  ENDIF.
+
+  IF p_refcur IS INITIAL AND p_refavg IS INITIAL AND p_refcls IS INITIAL.
+    MESSAGE 'Select at least one reference type to build' TYPE 'E'.
+  ENDIF.
+
+  IF p_refcls = 'X'.
+    WRITE: / 'Starting Y0000CO_COGS_CLS build...'.
+    PERFORM build_reference_data USING 'CLS'.
+  ENDIF.
+
+  IF p_refcur = 'X'.
+    WRITE: / 'Starting Y0000CO_COGS_CUR build...'.
+    PERFORM build_reference_data USING 'CUR'.
+  ENDIF.
+
+  IF p_refavg = 'X'.
+
+    DATA: lv_cls_missing_count TYPE i.
+
+    PERFORM check_cls_coverage CHANGING lv_cls_missing_count.
+
+    IF lv_cls_missing_count > 0.
+      WRITE: / 'WARNING:', lv_cls_missing_count, 'material(s) still missing classification in Y0000CO_COGS_CLS - they will be skipped in this AVG build. Run CLS build to cover them.'.
+    ENDIF.
+
+    WRITE: / 'Starting Y0000CO_COGS_AVG build...'.
+    PERFORM build_reference_data USING 'AVG'.
+
+  ENDIF.
+
+  MESSAGE 'Reference data build completed.' TYPE 'S'.
+
+ENDFORM.
+
+FORM execute_debug_mode.
+
+  DATA: lv_current_period TYPE jahrper.
+
+  lv_current_period = |{ sy-datum(4) }0{ sy-datum+4(2) }|.
+
+  gv_dbgsav = p_dbgsav.
+  gv_dbgall = p_dbgall.
+
+  IF p_dbgdel = 'X'.
+    DELETE FROM y0000co_cogs_dbg WHERE created_by = sy-uname.
+    COMMIT WORK.
+    CLEAR gv_dbg_seq.
+  ENDIF.
+
+  CLEAR: gv_display_from, gv_display_to.
+
+  READ TABLE s_period INTO DATA(ls_period_screen) INDEX 1.
+  IF sy-subrc = 0.
+    gv_display_from = ls_period_screen-low.
+    gv_display_to   = ls_period_screen-high.
+  ENDIF.
+
+  IF gv_display_from IS NOT INITIAL AND gv_display_to IS INITIAL.
+    gv_display_to = gv_display_from.
+  ENDIF.
+
+  REFRESH s_period.
+  s_period-sign   = 'I'.
+  s_period-option = 'BT'.
+  s_period-low    = '2023012'.
+
+  IF gv_display_to IS NOT INITIAL.
+    s_period-high = gv_display_to.
+  ELSE.
+    s_period-high = lv_current_period.
+  ENDIF.
+
+  APPEND s_period.
+
+  gv_delta_mode     = abap_false.
+  gv_reference_mode = abap_false.
+
+  PERFORM check_authority.
+  PERFORM get_doc_type_description.
+  PERFORM prepare_param.
+  PERFORM get_data.
+
+  IF gt_acdoca[] IS INITIAL.
+    MESSAGE 'No ACDOCA data found for the given scope' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  IF p_igper IS INITIAL.
+    PERFORM reclassify_from_reference.
+  ENDIF.
+
+  PERFORM preload_material_descriptions.
+  PERFORM get_first_curr.
+  PERFORM preload_allocation_cache.
+  PERFORM get_rateio.
+
+  SORT gt_result BY werks matnr fiscyearper.
+  DELETE ADJACENT DUPLICATES FROM gt_result COMPARING werks matnr.
+
+  gv_type_rec = 'X'. PERFORM process_data.
+  gv_type_rec = 'I'. PERFORM process_data.
+  gv_type_rec = 'L'. PERFORM process_data.
+  gv_type_rec = 'V'. PERFORM process_data.
+
+  IF gv_display_from IS NOT INITIAL.
+    DELETE gt_out WHERE fiscyearper < gv_display_from.
+  ENDIF.
+
+  PERFORM get_bp.
+  PERFORM get_aux_data.
+
+  PERFORM display_data.
+
+ENDFORM.
+
+FORM execute_delete.
+
+  IF p_confd IS INITIAL.
+    MESSAGE 'Check "Confirm delete" to proceed' TYPE 'E'.
+  ENDIF.
+
+  IF s_bukrs[] IS INITIAL OR s_period[] IS INITIAL.
+    MESSAGE 'Enter BUKRS and the starting period to delete' TYPE 'E'.
+  ENDIF.
+
+  DATA: lv_deletion_run_id TYPE y0000co_run_id,
+        lv_deleted_count   TYPE i,
+        lv_subrc           TYPE sy-subrc.
+
+  CALL FUNCTION 'ENQUEUE_EZY0000COGS'
+    EXPORTING
+      mandt          = sy-mandt
+      bukrs          = s_bukrs-low
+    EXCEPTIONS
+      foreign_lock   = 1
+      system_failure = 2
+      OTHERS         = 3.
+
+  IF sy-subrc <> 0.
+    MESSAGE 'BUKRS locked by another process - try again later' TYPE 'E'.
+  ENDIF.
+
+  PERFORM delete_period_cascade
+    USING    s_bukrs-low
+             s_period-low
+             p_bkp
+             sy-uname
+    CHANGING lv_deletion_run_id
+             lv_deleted_count
+             lv_subrc.
+
+  CALL FUNCTION 'DEQUEUE_EZY0000COGS'
+    EXPORTING
+      mandt = sy-mandt
+      bukrs = s_bukrs-low.
+
+  IF lv_subrc = 0.
+    MESSAGE |{ lv_deleted_count } row(s) deleted successfully (RUN_ID { lv_deletion_run_id }).| TYPE 'S'.
+  ENDIF.
+
+ENDFORM.
+
+FORM execute_save.
+
+  IF p_confs IS INITIAL.
+    MESSAGE 'Check "Confirm save" to proceed' TYPE 'E'.
+  ENDIF.
+
+  DATA: lt_candidates TYPE STANDARD TABLE OF y0000co_cogs_per,
+        lt_skipped    TYPE STANDARD TABLE OF y0000co_cogs_per.
+
+  CLEAR gt_out_alv.
+
+
+  IF p_igper = 'X'.
+
+    SELECT *
+      FROM y0000co_cogs_per
+      WHERE bukrs       IN @s_bukrs
+        AND fiscyearper IN @s_period
+      ORDER BY bukrs ASCENDING, fiscyearper ASCENDING
+      INTO TABLE @lt_candidates.
+  ELSE.
+
+    SELECT *
+      FROM y0000co_cogs_per
+      WHERE bukrs       IN @s_bukrs
+        AND fiscyearper IN @s_period
+        AND status      = 'C'
+      ORDER BY bukrs ASCENDING, fiscyearper ASCENDING
+      INTO TABLE @lt_candidates.
+
+    SELECT *
+      FROM y0000co_cogs_per
+      WHERE bukrs       IN @s_bukrs
+        AND fiscyearper IN @s_period
+        AND status      <> 'C'
+      INTO TABLE @lt_skipped.
+  ENDIF.
+
+  IF lt_skipped[] IS NOT INITIAL.
+    WRITE: / 'Periods skipped (not in Closed status):'.
+    LOOP AT lt_skipped ASSIGNING FIELD-SYMBOL(<fs_skipped>).
+      WRITE: / <fs_skipped>-bukrs, <fs_skipped>-fiscyearper, <fs_skipped>-status.
+    ENDLOOP.
+    SKIP.
+  ENDIF.
+
+  IF lt_candidates[] IS INITIAL.
+    MESSAGE 'No period in Closed (C) status found in the given scope' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_candidates ASSIGNING FIELD-SYMBOL(<fs_candidate>).
+    PERFORM process_save_candidate USING <fs_candidate>.
+  ENDLOOP.
+
+  IF p_disp2 = 'X' AND gt_out_alv IS NOT INITIAL.
+    gt_out[] = gt_out_alv[].
+    PERFORM display_data.
+  ENDIF.
+
+  MESSAGE 'Processing complete' TYPE 'I'.
+
+ENDFORM.
+
+FORM execute_save_legacy.
+
+  gv_delta_mode = abap_false.
+
+  PERFORM check_authority.
+  PERFORM get_doc_type_description.
+  PERFORM prepare_param.
+  PERFORM get_data.
+
+  IF gt_acdoca[] IS INITIAL.
+    MESSAGE 'Data not Found ! Check the parameters !' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  PERFORM preload_material_descriptions.
+  PERFORM get_first_curr.
+  PERFORM get_rateio.
+
+  SORT gt_result BY werks matnr fiscyearper.
+  DELETE ADJACENT DUPLICATES FROM gt_result COMPARING werks matnr.
+
+  gv_type_rec = 'X'. PERFORM process_data.
+  gv_type_rec = 'I'. PERFORM process_data.
+  gv_type_rec = 'L'. PERFORM process_data.
+  gv_type_rec = 'V'. PERFORM process_data.
+
+  PERFORM get_bp.
+  PERFORM get_aux_data.
+
+  PERFORM save_cogs_data.
+
+  MESSAGE 'Legacy save completed (no period/worklist control).' TYPE 'S'.
+
+ENDFORM.
+
+
+FORM execute_user_mode.
+
+  IF lines( s_period ) > 1.
+    MESSAGE e398(00) WITH 'Enter only a Period/Year date range'.
+  ENDIF.
+
+  IF lines( s_period ) = 0.
+    MESSAGE e398(00) WITH 'Enter at least a Period/Year date range'.
+  ENDIF.
+
+  IF s_period[ 1 ]-low IS NOT INITIAL AND s_period[ 1 ]-high IS INITIAL.
+    s_period[ 1 ]-high   = s_period[ 1 ]-low.
+    s_period[ 1 ]-sign   = 'I'.
+    s_period[ 1 ]-option = 'BT'.
+  ENDIF.
+
+  IF s_bukrs[] IS INITIAL AND s_werks[] IS INITIAL.
+    MESSAGE 'Fill in at least BUKRS or WERKS' TYPE 'E'.
+  ENDIF.
+
+  PERFORM retrieve_period_data.
+
+  IF gt_out[] IS INITIAL.
+    MESSAGE 'Data not Found ! Check the parameters !' TYPE 'I'.
+    RETURN.
+  ENDIF.
+
+  PERFORM get_bp.
+  PERFORM get_aux_data.
+
+  PERFORM display_data.
+
+ENDFORM.
+
+
+
+FORM filter_out_by_bkl_whitelist CHANGING ct_cogs TYPE ty_cogs_table.
+
+  DATA: lr_bklas      TYPE RANGE OF bklas,
+        lv_bkl_active TYPE abap_bool.
+
+  CHECK ct_cogs IS NOT INITIAL.
+
+  " empty Y0000CO_COGS_BKL = filter disabled (same pattern already used
+  " in GET_DATA_REF / APPLY_CARRYFORWARD_NO_MOVEMENT: a table with no
+  " rows at all = the "BKL" feature is not in use, save everything
+  " normally, with no restriction by valuation class).
+  CLEAR lv_bkl_active.
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_bkl
+    INTO @lv_bkl_active.
+
+  IF sy-subrc <> 0.
+    lv_bkl_active = abap_false.
+  ENDIF.
+
+  CHECK lv_bkl_active = abap_true.
+
+  " 1 single lookup for the entire whitelist (a small table by nature -
+  " list of valuation classes authorized to be saved). After this,
+  " the filter runs entirely in memory via RANGE TABLE - with no
+  " database round-trip per row/material of CT_COGS, regardless of volume.
+  SELECT DISTINCT bklas
+    FROM y0000co_cogs_bkl
+    INTO TABLE @DATA(lt_bkl_wl).
+
+  CHECK lt_bkl_wl IS NOT INITIAL.
+
+  lr_bklas = VALUE #( FOR ls_bkl IN lt_bkl_wl
+                       ( sign = 'I' option = 'EQ' low = ls_bkl-bklas ) ).
+
+  DELETE ct_cogs WHERE bklas NOT IN lr_bklas.
+
+ENDFORM.
+
+
+FORM generate_run_id
+  CHANGING
+    cv_run_id TYPE y0000co_run_id.
+
+  DATA: lv_run_id_c TYPE char10.
+*  DATA: lv_run_id_c TYPE NUMC6.
+
+  CLEAR cv_run_id.
+
+  CALL FUNCTION 'NUMBER_GET_NEXT'
+    EXPORTING
+      nr_range_nr             = '01'
+      object                  = 'Y0000_COGS'
+    IMPORTING
+      number                  = lv_run_id_c
+    EXCEPTIONS
+      interval_not_found      = 1
+      number_range_not_intern = 2
+      object_not_found        = 3
+      quantity_is_0           = 4
+      quantity_is_not_1       = 5
+      interval_overflow       = 6
+      buffer_overflow         = 7
+      OTHERS                  = 8.
+
+  CASE sy-subrc.
+
+    WHEN 0.
+      cv_run_id = lv_run_id_c.
+
+    WHEN 1 OR 3.
+
+      SELECT SINGLE MAX( run_id )
+        INTO @cv_run_id
+        FROM y0000co_cogs_run.
+
+      IF sy-subrc <> 0 OR cv_run_id IS INITIAL.
+        cv_run_id = 1.
+      ELSE.
+        cv_run_id = cv_run_id + 1.
+      ENDIF.
+
+    WHEN OTHERS.
+      MESSAGE e001(zco) WITH 'Error generating Run ID.'.
+
+  ENDCASE.
+
+ENDFORM.
+
+FORM get_previous_period USING p_period TYPE jahrper
+                                p_min_period TYPE jahrper
+                       CHANGING pv_prev TYPE jahrper.
+
+  CLEAR pv_prev.
+
+  DATA: lv_year TYPE n LENGTH 4,
+        lv_per  TYPE n LENGTH 3.
+
+  lv_year = p_period(4).
+  lv_per  = p_period+4(3).
+
+  IF lv_per <= '001'.
+    lv_per  = '012'.
+    lv_year = lv_year - 1.
+  ELSE.
+    lv_per = lv_per - 1.
+  ENDIF.
+
+  DATA(lv_candidate) = |{ lv_year }{ lv_per }|.
+
+  " if the calculated period is earlier than the minimum allowed,
+  " there is no valid "previous" period - returns empty
+  CHECK lv_candidate >= p_min_period.
+
+  pv_prev = lv_candidate.
+
+ENDFORM.
+
+FORM process_save_candidate USING p_candidate TYPE y0000co_cogs_per.
+
+  DATA: lt_plants      TYPE STANDARD TABLE OF werks_d,
+        lv_run_id      TYPE y0000co_run_id,
+        lv_plant_count TYPE i,
+        lv_total_count TYPE i,
+        lv_prev_period TYPE jahrper,
+        lt_save_bukrs  LIKE s_bukrs[],
+        lt_save_werks  LIKE s_werks[],
+        lt_save_period LIKE s_period[].
+
+  " ---------------------------------------------------------------
+  " Snapshot of the original screen scope BEFORE any mutation.
+  " process_save_plant (called further ahead, plant by plant) does a
+  " REFRESH + APPEND on s_bukrs/s_werks/s_period - this snapshot is
+  " what guarantees that the next period of the outer LOOP (in
+  " execute_save) does not inherit a contaminated scope.
+  " ---------------------------------------------------------------
+  lt_save_bukrs  = s_bukrs[].
+  lt_save_werks  = s_werks[].
+  lt_save_period = s_period[].
+
+  " dispatches the validation of the PREVIOUS period (which, by
+  " construction, has already 100% finished, since we are now
+  " processing the next one)
+  PERFORM get_previous_period USING p_candidate-fiscyearper '2023012' CHANGING lv_prev_period.
+
+  IF lv_prev_period IS NOT INITIAL.
+    PERFORM dispatch_pending_validation USING p_candidate-bukrs lv_prev_period.
+  ENDIF.
+
+  CALL FUNCTION 'ENQUEUE_EZY0000COGS'
+    EXPORTING
+      mandt          = sy-mandt
+      bukrs          = p_candidate-bukrs
+    EXCEPTIONS
+      foreign_lock   = 1
+      system_failure = 2
+      OTHERS         = 3.
+
+  IF sy-subrc <> 0.
+    WRITE: / 'BUKRS', p_candidate-bukrs, '- locked by another process, skipping.'.
+
+    " restores the scope before exiting - this RETURN also needs
+    " to preserve the original scope for the next period of the loop
+    s_bukrs[]  = lt_save_bukrs.
+    s_werks[]  = lt_save_werks.
+    s_period[] = lt_save_period.
+
+    RETURN.
+  ENDIF.
+
+  SELECT DISTINCT werks
+    FROM acdoca
+    INTO TABLE @lt_plants
+    WHERE rldnr       = '0L'
+      AND rbukrs      = @p_candidate-bukrs
+      AND werks       IN @lt_save_werks
+      AND werks       <> ''
+      AND fiscyearper = @p_candidate-fiscyearper.
+
+  IF lt_plants[] IS INITIAL.
+
+    CALL FUNCTION 'DEQUEUE_EZY0000COGS' EXPORTING mandt = sy-mandt bukrs = p_candidate-bukrs.
+
+    " no data in ACDOCA for this period - this is not an error, it is
+    " legitimate (the company simply had no movement in this period).
+    " Marks Y0000CO_COGS_PER as 'G' (Saved) anyway (closed, empty),
+    " so as not to block the sequence of the following periods, and
+    " marks the queue item as success, not error.
+    GET TIME STAMP FIELD DATA(lv_ts_empty).
+
+    UPDATE y0000co_cogs_per
+       SET status    = 'S'
+           closed_by = sy-uname
+           closed_at = lv_ts_empty
+     WHERE bukrs       = p_candidate-bukrs
+       AND fiscyearper = p_candidate-fiscyearper.
+
+    UPDATE y0000co_cogs_que
+       SET status = 'S'
+     WHERE bukrs       = p_candidate-bukrs
+       AND fiscyearper = p_candidate-fiscyearper
+       AND status       = 'R'.
+
+    COMMIT WORK.
+
+    MESSAGE |No plant with ACDOCA data found for { p_candidate-bukrs }/{ p_candidate-fiscyearper } - marked as closed (empty), skipping.| TYPE 'I'.
+
+    " restores the scope before exiting - critical here: this is the
+    " path that used to leave s_werks contaminated for the next
+    " period of the outer loop
+    s_bukrs[]  = lt_save_bukrs.
+    s_werks[]  = lt_save_werks.
+    s_period[] = lt_save_period.
+
+    RETURN.
+
+  ENDIF.
+
+  PERFORM generate_run_id CHANGING lv_run_id.
+
+  PERFORM register_run_start
+    USING lv_run_id p_candidate-bukrs p_candidate-fiscyearper.
+
+  LOOP AT lt_plants INTO DATA(lv_werks).
+
+    CLEAR lv_plant_count.
+
+    PERFORM process_save_plant
+      USING    p_candidate-bukrs lv_werks p_candidate-fiscyearper lv_run_id
+      CHANGING lv_plant_count.
+
+    lv_total_count = lv_total_count + lv_plant_count.
+
+  ENDLOOP.
+
+  IF lv_total_count = 0.
+
+    DATA(lv_zero_msg) =
+      |Period { p_candidate-bukrs }/{ p_candidate-fiscyearper }: 0 records saved across all plants - check if a filter (e.g. BKL) excluded all materials.|.
+
+    PERFORM register_run_error USING lv_run_id lv_zero_msg.
+
+  ELSE.
+
+    PERFORM close_period_if_complete
+      USING p_candidate-bukrs p_candidate-fiscyearper lv_run_id.
+
+    PERFORM register_run_success USING lv_run_id lv_total_count.
+
+  ENDIF.
+
+  " marks this queue item as finished, mirroring the actual run result
+  " (Success/Error) - without this, Y0000CO_COGS_QUE would stay stuck
+  " at 'R' forever, and dispatch_if_last_pending would never be able
+  " to confirm "nothing else pending". Mirrors the real outcome (S/E)
+  " instead of a generic "done" marker, so the queue status always
+  " reflects what actually happened, even when this candidate was
+  " processed through the manual/recovery path instead of the normal
+  " chain (dispatch_next_from_queue).
+  DATA(lv_que_final_status) = COND char1( WHEN lv_total_count = 0 THEN 'E' ELSE 'S' ).
+
+  UPDATE y0000co_cogs_que
+     SET status = lv_que_final_status
+   WHERE bukrs       = p_candidate-bukrs
+     AND fiscyearper = p_candidate-fiscyearper
+     AND status       = 'R'.
+
+  COMMIT WORK.
+
+  CALL FUNCTION 'DEQUEUE_EZY0000COGS' EXPORTING mandt = sy-mandt bukrs = p_candidate-bukrs.
+
+  " ---------------------------------------------------------------
+  " Restores the original screen scope - process_save_plant (inside
+  " the loop above) left s_bukrs/s_werks/s_period containing only
+  " the last plant processed. Without this, the next period of the
+  " outer loop (execute_save) would inherit this contaminated scope.
+  " ---------------------------------------------------------------
+  s_bukrs[]  = lt_save_bukrs.
+  s_werks[]  = lt_save_werks.
+  s_period[] = lt_save_period.
+
+ENDFORM.
+
+FORM process_save_plant
+  USING    p_bukrs   TYPE bukrs
+           p_werks   TYPE werks_d
+           p_period  TYPE jahrper
+           p_run_id  TYPE y0000co_run_id
+  CHANGING p_count   TYPE i.
+
+  CLEAR p_count.
+
+  DATA: lv_ref_ok TYPE abap_bool.
+
+  PERFORM check_ref_tables_not_empty
+    USING    p_bukrs p_werks
+    CHANGING lv_ref_ok.
+
+  IF lv_ref_ok = abap_false.
+    RETURN.
+  ENDIF.
+
+  REFRESH: s_bukrs, s_werks, s_period.
+
+  s_bukrs-sign = 'I'. s_bukrs-option = 'EQ'. s_bukrs-low = p_bukrs. APPEND s_bukrs.
+  s_werks-sign = 'I'. s_werks-option = 'EQ'. s_werks-low = p_werks. APPEND s_werks.
+
+  s_period-sign = 'I'. s_period-option = 'BT'.
+  s_period-low  = p_period.
+  s_period-high = p_period.
+  APPEND s_period.
+
+  gv_delta_mode     = abap_true.
+  gv_reference_mode = abap_false.
+  gv_current_run_id = p_run_id.
+
+  PERFORM check_authority.
+  PERFORM get_doc_type_description.
+  PERFORM prepare_param.
+  PERFORM get_data.
+
+  IF gt_acdoca[] IS INITIAL.
+
+    PERFORM apply_carryforward.
+
+    IF gt_out[] IS NOT INITIAL.
+      PERFORM save_cogs_output USING p_run_id CHANGING p_count.
+      PERFORM save_precision_balance.
+    ENDIF.
+
+    PERFORM update_worklist USING p_run_id p_bukrs p_werks p_period.
+
+    IF p_disp2 = 'X'.
+      APPEND LINES OF gt_out TO gt_out_alv.
+    ENDIF.
+
+    CLEAR: gt_acdoca[], gt_acdoca_del[], gt_result[], gt_out[], gt_avg[],
+           gt_1stcur[], gt_vas[], gt_las[], gt_item[], gt_bp[], gt_precision[].
+
+    RETURN.
+
+  ENDIF.
+
+  IF p_igper IS INITIAL.
+    PERFORM reclassify_from_reference.
+  ENDIF.
+  PERFORM preload_material_descriptions.
+  PERFORM get_first_curr.
+  PERFORM preload_allocation_cache.
+  PERFORM get_rateio.
+
+  SORT gt_result BY werks matnr fiscyearper.
+  DELETE ADJACENT DUPLICATES FROM gt_result COMPARING werks matnr.
+
+  gv_type_rec = 'X'. PERFORM process_data.
+  gv_type_rec = 'I'. PERFORM process_data.
+  gv_type_rec = 'L'. PERFORM process_data.
+  gv_type_rec = 'V'. PERFORM process_data.
+
+  PERFORM apply_carryforward.
+
+  PERFORM get_bp.
+  PERFORM get_aux_data.
+
+  PERFORM save_cogs_output USING p_run_id CHANGING p_count.
+  PERFORM save_precision_balance.
+  PERFORM update_worklist USING p_run_id p_bukrs p_werks p_period.
+
+  IF p_disp2 = 'X'.
+    APPEND LINES OF gt_out TO gt_out_alv.
+  ENDIF.
+
+  CLEAR: gt_acdoca[], gt_acdoca_del[], gt_result[], gt_out[], gt_avg[],
+         gt_1stcur[], gt_vas[], gt_las[], gt_item[], gt_bp[], gt_precision[].
+
+ENDFORM.
+
+
+FORM reclassify_from_reference.
+
+  CHECK gv_delta_mode = abap_true.
+  CHECK gt_result[] IS NOT INITIAL.
+
+  TYPES: BEGIN OF ty_cls_lookup,
+           bukrs    TYPE bukrs,
+           werks    TYPE werks_d,
+           matnr    TYPE matnr,
+           type_rec TYPE acdoca-inv_mov_categ,
+         END OF ty_cls_lookup.
+
+  TYPES: BEGIN OF ty_bkl_mat,
+           werks TYPE acdoca-werks,
+           matnr TYPE acdoca-matnr,
+         END OF ty_bkl_mat.
+
+  TYPES: BEGIN OF ty_v_parent,
+           rbukrs  TYPE acdoca-rbukrs,
+           gjahr   TYPE acdoca-gjahr,
+           belnr   TYPE acdoca-belnr,
+           awitgrp TYPE acdoca-awitgrp,
+         END OF ty_v_parent.
+
+  DATA: lt_cls          TYPE STANDARD TABLE OF ty_cls_lookup,
+        lt_unclassified TYPE STANDARD TABLE OF ty_result,
+        lv_bkl_active   TYPE abap_bool,
+        lt_bkl_mat      TYPE SORTED TABLE OF ty_bkl_mat
+                        WITH UNIQUE KEY werks matnr,
+        lt_v_parent     TYPE SORTED TABLE OF ty_v_parent
+                        WITH UNIQUE KEY rbukrs gjahr belnr awitgrp.
+
+  CLEAR : gt_to_delete, gt_to_delete[].
+
+  SELECT bukrs, werks, matnr, type_rec
+    FROM y0000co_cogs_cls
+    INTO TABLE @lt_cls
+    FOR ALL ENTRIES IN @gt_result
+    WHERE bukrs = @gt_result-bukrs
+      AND werks = @gt_result-werks
+      AND matnr = @gt_result-matnr.
+
+  SORT lt_cls BY bukrs werks matnr.
+
+
+  SELECT DISTINCT m~bwkey AS werks, m~matnr
+    FROM mbew AS m
+    INTO TABLE @DATA(lt_bkl_aux)
+    FOR ALL ENTRIES IN @gt_result
+    WHERE m~bwkey = @gt_result-werks
+      AND m~matnr = @gt_result-matnr
+      AND EXISTS (
+            SELECT * FROM y0000co_cogs_bkl AS b
+             WHERE b~bklas = m~bklas ).
+
+  SORT lt_bkl_aux BY werks matnr.
+
+  LOOP AT gt_result ASSIGNING FIELD-SYMBOL(<fs_result>).
+
+    READ TABLE lt_bkl_aux INTO DATA(ls_bkl)
+      WITH KEY werks = <fs_result>-werks matnr = <fs_result>-matnr
+      BINARY SEARCH.
+
+    READ TABLE lt_cls INTO DATA(ls_cls)
+      WITH KEY bukrs = <fs_result>-bukrs werks = <fs_result>-werks matnr = <fs_result>-matnr
+      BINARY SEARCH.
+
+    IF sy-subrc = 0 .
+
+      IF <fs_result>-type_rec = 'X' AND ls_cls-type_rec = 'V' AND ls_bkl-matnr IS INITIAL.
+        APPEND <fs_result> TO gt_to_delete.
+      ENDIF.
+
+      <fs_result>-type_rec = ls_cls-type_rec.
+
+    ELSE.
+      APPEND <fs_result> TO lt_unclassified.
+    ENDIF.
+
+    CLEAR : ls_bkl, ls_cls.
+
+  ENDLOOP.
+
+  LOOP AT gt_acdoca ASSIGNING FIELD-SYMBOL(<fs_acdoca_fix>).
+
+    READ TABLE lt_cls INTO ls_cls
+      WITH KEY bukrs = <fs_acdoca_fix>-rbukrs
+               werks = <fs_acdoca_fix>-werks
+               matnr = <fs_acdoca_fix>-matnr
+      BINARY SEARCH.
+
+    IF sy-subrc = 0.
+      <fs_acdoca_fix>-type_rec = ls_cls-type_rec.
+    ENDIF.
+
+  ENDLOOP.
+
+  IF lt_unclassified[] IS NOT INITIAL.
+
+    LOOP AT lt_unclassified INTO DATA(ls_unclass).
+
+      DELETE gt_result
+        WHERE bukrs = ls_unclass-bukrs
+          AND werks = ls_unclass-werks
+          AND matnr = ls_unclass-matnr.
+
+      DELETE gt_acdoca
+        WHERE rbukrs = ls_unclass-bukrs
+          AND werks  = ls_unclass-werks
+          AND matnr  = ls_unclass-matnr.
+
+      APPEND VALUE y0000co_cogs_wli(
+        run_id      = gv_current_run_id
+        bukrs       = ls_unclass-bukrs
+        werks       = ls_unclass-werks
+        matnr       = ls_unclass-matnr
+        fiscyearper = s_period-low
+        status      = 'E'
+        error_msg   = 'No classification found in Y0000CO_COGS_CLS - run Build Reference Data first.'
+      ) TO gt_blocked_wli.
+
+    ENDLOOP.
+
+  ENDIF.
+
+* =======================================================================
+* NEW: re-applies the BKLAS rule on top of the structure inherited
+* from the CLS.
+*
+* The CLS is built with the BKL deliberately disabled (STEP 0 of
+* GET_DATA_REF, forced by P_REF = 'X'), to guarantee full structural
+* coverage (V/L/children are never mistakenly dropped during the
+* build). This means the CLS never records the BKLAS decision - it
+* records 'I' for any material that isn't V/L, even if it should
+* have become X or been dropped due to BKLAS.
+*
+* BKLAS can change month to month (the Y0000CO_COGS_BKL table is
+* maintained by the user), so it CANNOT stay frozen at build time -
+* it needs to be re-evaluated on every actual period execution.
+* This is why, here, after inheriting the structural type_rec from
+* the CLS, we re-apply the BKLAS rule only to rows that came in as 'I':
+*
+*   BKLAS authorized         -> stays I
+*   BKLAS not authorized
+*     + valid child of a V   -> becomes X
+*     + not a child of a V   -> is dropped (same flow as GET_DATA)
+* =======================================================================
+
+  SELECT SINGLE @abap_true
+    FROM y0000co_cogs_bkl
+    INTO @lv_bkl_active.
+
+  IF sy-subrc <> 0.
+    lv_bkl_active = abap_false.
+  ENDIF.
+
+  CHECK lv_bkl_active = abap_true.
+
+  DATA(lt_result_i) = gt_result[].
+  DELETE lt_result_i WHERE type_rec <> 'I'.
+
+  CHECK lt_result_i[] IS NOT INITIAL.
+
+  " builds lt_v_parent from the V's already confirmed in gt_result,
+  " looking up the source document in ACDOCA (same relationship used
+  " in GET_DATA: RBUKRS + GJAHR + BELNR + AWITGRP)
+  DATA(lt_v_confirmed) = gt_result[].
+  DELETE lt_v_confirmed WHERE type_rec <> 'V'.
+
+  IF lt_v_confirmed[] IS NOT INITIAL.
+
+    SELECT DISTINCT rbukrs, werks, matnr, gjahr, belnr, awitgrp
+      FROM acdoca
+      INTO TABLE @DATA(lt_v_doc)
+      FOR ALL ENTRIES IN @lt_v_confirmed
+      WHERE rldnr        = '0L'
+        AND acdoca~awitgrp = acdoca~awitem
+        AND mlptyp        = 'BL'
+        AND rbukrs        = @lt_v_confirmed-bukrs
+        AND werks         = @lt_v_confirmed-werks
+        AND matnr         = @lt_v_confirmed-matnr
+        AND fiscyearper   IN @s_period.
+
+    LOOP AT lt_v_doc INTO DATA(ls_v_doc).
+
+      INSERT VALUE #(
+        rbukrs  = ls_v_doc-rbukrs
+        gjahr   = ls_v_doc-gjahr
+        belnr   = ls_v_doc-belnr
+        awitgrp = ls_v_doc-awitgrp
+      ) INTO TABLE lt_v_parent.
+
+    ENDLOOP.
+
+  ENDIF.
+
+  SELECT DISTINCT m~bwkey AS werks, m~matnr
+    FROM mbew AS m
+    INTO TABLE @DATA(lt_bkl_mat_db)
+    FOR ALL ENTRIES IN @lt_result_i
+    WHERE m~bwkey = @lt_result_i-werks
+      AND m~matnr = @lt_result_i-matnr
+      AND EXISTS (
+            SELECT * FROM y0000co_cogs_bkl AS b
+             WHERE b~bklas = m~bklas ).
+
+  lt_bkl_mat = CORRESPONDING #( lt_bkl_mat_db ).
+
+  DATA: lt_to_x       TYPE STANDARD TABLE OF ty_result,
+        lt_to_discard TYPE STANDARD TABLE OF ty_result.
+
+  LOOP AT lt_result_i INTO DATA(ls_result_i).
+
+    READ TABLE lt_bkl_mat TRANSPORTING NO FIELDS
+      WITH KEY werks = ls_result_i-werks matnr = ls_result_i-matnr.
+
+    IF sy-subrc = 0.
+      CONTINUE.   " BKLAS authorized -> stays I
+    ENDIF.
+
+    " needs to find the ACDOCA document for this material to test
+    " whether it is a child of some valid VAS in the period
+    READ TABLE gt_acdoca ASSIGNING FIELD-SYMBOL(<fs_acdoca_doc>)
+      WITH KEY rbukrs = ls_result_i-bukrs
+               werks  = ls_result_i-werks
+               matnr  = ls_result_i-matnr.
+
+    IF sy-subrc = 0.
+
+      READ TABLE lt_v_parent TRANSPORTING NO FIELDS
+        WITH KEY rbukrs  = <fs_acdoca_doc>-rbukrs
+                 gjahr   = <fs_acdoca_doc>-gjahr
+                 belnr   = <fs_acdoca_doc>-belnr
+                 awitgrp = <fs_acdoca_doc>-awitgrp.
+
+      IF sy-subrc = 0.
+        APPEND ls_result_i TO lt_to_x.
+      ELSE.
+        APPEND ls_result_i TO lt_to_discard.
+      ENDIF.
+
+    ELSE.
+      APPEND ls_result_i TO lt_to_discard.
+    ENDIF.
+
+  ENDLOOP.
+
+  LOOP AT lt_to_x INTO DATA(ls_to_x).
+
+    LOOP AT gt_result ASSIGNING FIELD-SYMBOL(<fs_x>)
+         WHERE bukrs = ls_to_x-bukrs
+           AND werks = ls_to_x-werks
+           AND matnr = ls_to_x-matnr.
+      <fs_x>-type_rec = 'X'.
+    ENDLOOP.
+
+    LOOP AT gt_acdoca ASSIGNING FIELD-SYMBOL(<fs_x_acdoca>)
+         WHERE rbukrs = ls_to_x-bukrs
+           AND werks  = ls_to_x-werks
+           AND matnr  = ls_to_x-matnr.
+      <fs_x_acdoca>-type_rec = 'X'.
+    ENDLOOP.
+
+  ENDLOOP.
+
+  LOOP AT lt_to_discard INTO DATA(ls_discard).
+
+    DELETE gt_result
+      WHERE bukrs = ls_discard-bukrs
+        AND werks = ls_discard-werks
+        AND matnr = ls_discard-matnr.
+
+    DELETE gt_acdoca
+      WHERE rbukrs = ls_discard-bukrs
+        AND werks  = ls_discard-werks
+        AND matnr  = ls_discard-matnr.
+
+  ENDLOOP.
+
+ENDFORM.
+
+FORM record_execution_duration USING p_seq TYPE i.
+
+  DATA: lv_started_at  TYPE timestamp,
+        lv_finished_at TYPE timestamp,
+        lv_duration    TYPE i.
+
+  SELECT SINGLE started_at
+    FROM y0000co_cogs_que
+    INTO @lv_started_at
+    WHERE seq_id = @p_seq.
+
+  CHECK lv_started_at IS NOT INITIAL.
+
+  GET TIME STAMP FIELD lv_finished_at.
+
+  TRY.
+      lv_duration = cl_abap_tstmp=>subtract(
+        tstmp1 = lv_finished_at
+        tstmp2 = lv_started_at
+      ).
+    CATCH cx_root.
+      CLEAR lv_duration.
+  ENDTRY.
+
+  UPDATE y0000co_cogs_que
+     SET finished_at  = @lv_finished_at,
+         duration_sec = @lv_duration
+   WHERE seq_id       = @p_seq.
+
+  COMMIT WORK.
+
+ENDFORM.
+
+FORM register_run_error USING p_run_id  TYPE y0000co_run_id
+                               p_message TYPE string.
+
+  UPDATE y0000co_cogs_run
+    SET status   = 'E'
+        aedat    = sy-datum
+        aezet    = sy-uzeit
+        log_txt  = p_message
+    WHERE run_id = p_run_id.
+
+  COMMIT WORK.
+
+ENDFORM.
+
+FORM register_run_start
+  USING p_run_id TYPE y0000co_run_id
+        p_bukrs  TYPE bukrs
+        p_period TYPE jahrper.
+
+  DATA: ls_run TYPE y0000co_cogs_run.
+
+  ls_run-run_id       = p_run_id.
+  ls_run-erdat        = sy-datum.
+  ls_run-erzet        = sy-uzeit.
+  ls_run-ernam        = sy-uname.
+  ls_run-status       = 'R'.
+  ls_run-sy_batch     = sy-batch.
+  ls_run-s_bukrs_low  = p_bukrs.
+  ls_run-period_low   = p_period.
+  ls_run-period_high  = p_period.
+
+  INSERT y0000co_cogs_run FROM ls_run.
+  COMMIT WORK.
+
+ENDFORM.
+
+FORM register_run_success USING p_run_id TYPE y0000co_run_id
+                                 p_count  TYPE i.
+
+  GET TIME STAMP FIELD DATA(lv_timestamp).
+
+  UPDATE y0000co_cogs_run
+    SET status               = 'S'
+        aedat                = sy-datum
+        aezet                = sy-uzeit
+        last_timestamp_proc  = lv_timestamp
+        qtty_records         = p_count
+    WHERE run_id = p_run_id.
+
+  COMMIT WORK.
+
+ENDFORM.
+
+FORM resolve_first_currency
+  USING    p_multi  TYPE ty_mat_tab
+  CHANGING p_result TYPE ty_cur_tab.
+
+  TYPES: BEGIN OF ty_history,
+           bukrs       TYPE acdoca-rbukrs,
+           werks       TYPE acdoca-werks,
+           matnr       TYPE acdoca-matnr,
+           rwcur       TYPE acdoca-rwcur,
+           fiscyearper TYPE acdoca-fiscyearper,
+           timestamp   TYPE acdoca-timestamp,
+         END OF ty_history.
+
+  DATA: lt_history  TYPE STANDARD TABLE OF ty_history,
+        lt_resolved TYPE ty_mat_tab,
+        lv_bukrs    TYPE acdoca-rbukrs,
+        lv_werks    TYPE acdoca-werks,
+        lv_matnr    TYPE acdoca-matnr.
+
+  SELECT rbukrs AS bukrs, werks, matnr, rwcur, fiscyearper, timestamp
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_history
+    FOR ALL ENTRIES IN @p_multi
+    WHERE rbukrs = @p_multi-bukrs
+      AND werks   = @p_multi-werks
+      AND matnr   = @p_multi-matnr
+      AND ( blart = 'WE' OR blart = 'WN' )
+      AND mlptyp <> 'VL'
+      AND mlptyp <> 'BL'
+      AND mlptyp <> ''.
+
+  SORT lt_history BY bukrs werks matnr fiscyearper timestamp.
+
+  LOOP AT lt_history INTO DATA(ls_hist).
+
+    IF ls_hist-bukrs <> lv_bukrs OR ls_hist-werks <> lv_werks OR ls_hist-matnr <> lv_matnr.
+
+      APPEND VALUE y0000co_cogs_cur(
+        bukrs = ls_hist-bukrs werks = ls_hist-werks
+        matnr = ls_hist-matnr rkcur = ls_hist-rwcur
+      ) TO p_result.
+
+      APPEND VALUE #( bukrs = ls_hist-bukrs werks = ls_hist-werks matnr = ls_hist-matnr ) TO lt_resolved.
+
+      lv_bukrs = ls_hist-bukrs.
+      lv_werks = ls_hist-werks.
+      lv_matnr = ls_hist-matnr.
+
+    ENDIF.
+
+  ENDLOOP.
+
+  " ---- Fallback: material was multi-currency in the DISTINCT lookup,
+  " but the lookup restricted to WE/WN found nothing - takes any
+  " document for this material, with no BLART restriction, and uses
+  " its currency ----
+
+  DATA: lt_unresolved TYPE ty_mat_tab.
+
+  SORT lt_resolved BY bukrs werks matnr.
+
+  LOOP AT p_multi INTO DATA(ls_multi_check).
+
+    READ TABLE lt_resolved TRANSPORTING NO FIELDS
+      WITH KEY bukrs = ls_multi_check-bukrs werks = ls_multi_check-werks matnr = ls_multi_check-matnr
+      BINARY SEARCH.
+
+    IF sy-subrc <> 0.
+      APPEND ls_multi_check TO lt_unresolved.
+    ENDIF.
+
+  ENDLOOP.
+
+  CHECK lt_unresolved[] IS NOT INITIAL.
+
+  DATA: lt_fallback TYPE STANDARD TABLE OF ty_history.
+
+  SELECT rbukrs AS bukrs, werks, matnr, rwcur, fiscyearper, timestamp
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_fallback
+    FOR ALL ENTRIES IN @lt_unresolved
+    WHERE rbukrs = @lt_unresolved-bukrs
+      AND werks   = @lt_unresolved-werks
+      AND matnr   = @lt_unresolved-matnr.
+
+  SORT lt_fallback BY bukrs werks matnr fiscyearper timestamp.
+
+  CLEAR: lv_bukrs, lv_werks, lv_matnr.
+
+  LOOP AT lt_fallback INTO DATA(ls_fallback).
+
+    IF ls_fallback-bukrs <> lv_bukrs OR ls_fallback-werks <> lv_werks OR ls_fallback-matnr <> lv_matnr.
+
+      APPEND VALUE y0000co_cogs_cur(
+        bukrs = ls_fallback-bukrs werks = ls_fallback-werks
+        matnr = ls_fallback-matnr rkcur = ls_fallback-rwcur
+      ) TO p_result.
+
+      lv_bukrs = ls_fallback-bukrs.
+      lv_werks = ls_fallback-werks.
+      lv_matnr = ls_fallback-matnr.
+
+    ENDIF.
+
+  ENDLOOP.
+
+ENDFORM.
+
+
+FORM save_cogs_data.
+
+  DATA: lt_cogs TYPE TABLE OF y0000co_cogs.
+
+  CHECK gt_out[] IS NOT INITIAL.
+
+  " Adjusts the output data to the structure of the physical table
+  MOVE-CORRESPONDING gt_out[] TO lt_cogs[].
+
+  IF lt_cogs[] IS NOT INITIAL.
+
+    IF sy-subrc = 0.
+      COMMIT WORK AND WAIT.
+    ELSE.
+      ROLLBACK WORK.
+      MESSAGE 'Error saving data in Y0000CO_COGS' TYPE 'E'.
+    ENDIF.
+
+  ENDIF.
+
+ENDFORM.
+
+FORM save_cogs_output USING p_run_id TYPE y0000co_run_id
+                     CHANGING p_count TYPE i.
+
+  DATA: lt_new_cogs TYPE STANDARD TABLE OF y0000co_cogs,
+        lt_keys     TYPE STANDARD TABLE OF y0000co_cogs.
+
+  CLEAR: lt_new_cogs[], lt_keys[].
+  CLEAR p_count.
+
+  CHECK gt_out[] IS NOT INITIAL.
+
+  LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_out>).
+
+    CHECK <fs_out>-type_rec <> 'X'.
+
+    APPEND INITIAL LINE TO lt_new_cogs ASSIGNING FIELD-SYMBOL(<fs_new>).
+    MOVE-CORRESPONDING <fs_out> TO <fs_new>.
+    <fs_new>-run_id = p_run_id.
+
+  ENDLOOP.
+
+  " Filter by authorized BKLAS (Y0000CO_COGS_BKL) - if the material
+  " does not have an authorized valuation class, the row doesn't even
+  " get saved to Y0000CO_COGS. Runs before the duplicate check below
+  " on purpose: it also reduces the volume entering that SELECT
+  " FOR ALL ENTRIES.
+  PERFORM filter_out_by_bkl_whitelist CHANGING lt_new_cogs.
+
+  CHECK lt_new_cogs[] IS NOT INITIAL.
+
+  SELECT type_rec, type, bukrs, werks, timestamp, belnr, gjahr, buzei, matnr
+    FROM y0000co_cogs
+    FOR ALL ENTRIES IN @lt_new_cogs
+    WHERE bukrs = @lt_new_cogs-bukrs
+      AND werks = @lt_new_cogs-werks
+      AND fiscyearper = @lt_new_cogs-fiscyearper
+    INTO CORRESPONDING FIELDS OF TABLE @lt_keys.
+
+  LOOP AT lt_keys ASSIGNING FIELD-SYMBOL(<fs_key>).
+    DELETE lt_new_cogs
+      WHERE type_rec  = <fs_key>-type_rec
+        AND type      = <fs_key>-type
+        AND bukrs     = <fs_key>-bukrs
+        AND werks     = <fs_key>-werks
+        AND timestamp = <fs_key>-timestamp
+        AND belnr     = <fs_key>-belnr
+        AND gjahr     = <fs_key>-gjahr
+        AND buzei     = <fs_key>-buzei
+        AND matnr     = <fs_key>-matnr.
+  ENDLOOP.
+
+  IF lt_new_cogs[] IS NOT INITIAL.
+
+    INSERT y0000co_cogs FROM TABLE lt_new_cogs ACCEPTING DUPLICATE KEYS.
+
+    IF sy-subrc = 0 OR sy-subrc = 4.
+      p_count = lines( lt_new_cogs ).
+    ENDIF.
+
+    COMMIT WORK AND WAIT.
+
+  ENDIF.
+
+ENDFORM.
+
+FORM save_currency_reference
+  USING p_single TYPE ty_cur_tab
+        p_multi  TYPE ty_cur_tab.
+
+  LOOP AT p_single INTO DATA(ls_single).
+    INSERT y0000co_cogs_cur FROM ls_single.
+  ENDLOOP.
+
+  LOOP AT p_multi INTO DATA(ls_multi).
+    INSERT y0000co_cogs_cur FROM ls_multi.
+  ENDLOOP.
+
+  COMMIT WORK.
+
+ENDFORM.
+
+
+FORM save_precision_balance.
+
+  TYPES: BEGIN OF ty_x_key,
+           bukrs       TYPE bukrs,
+           werks       TYPE werks_d,
+           matnr       TYPE matnr,
+           fiscyearper TYPE acdoca-fiscyearper,
+         END OF ty_x_key.
+
+  DATA: lt_bal   TYPE STANDARD TABLE OF y0000co_cogs_bal,
+        ls_bal   TYPE y0000co_cogs_bal,
+        lt_x_key TYPE SORTED TABLE OF ty_x_key
+                 WITH UNIQUE KEY bukrs werks matnr fiscyearper.
+
+  CHECK gt_precision[] IS NOT INITIAL.
+
+  LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_out_x>)
+       WHERE type_rec = 'X'.
+
+    INSERT VALUE #(
+      bukrs       = <fs_out_x>-bukrs
+      werks       = <fs_out_x>-werks
+      matnr       = <fs_out_x>-matnr
+      fiscyearper = <fs_out_x>-fiscyearper
+    ) INTO TABLE lt_x_key.
+
+  ENDLOOP.
+
+  LOOP AT gt_precision INTO DATA(ls_precision).
+
+    IF lt_x_key[] IS NOT INITIAL.
+
+      READ TABLE lt_x_key TRANSPORTING NO FIELDS
+        WITH KEY bukrs       = ls_precision-bukrs
+                 werks       = ls_precision-werks
+                 matnr       = ls_precision-matnr
+                 fiscyearper = ls_precision-fiscyearper.
+
+      IF sy-subrc = 0.
+        CONTINUE.
+      ENDIF.
+
+    ENDIF.
+
+    CLEAR ls_bal.
+    MOVE-CORRESPONDING ls_precision TO ls_bal.
+    APPEND ls_bal TO lt_bal.
+
+  ENDLOOP.
+
+  IF lt_bal[] IS NOT INITIAL.
+
+    INSERT y0000co_cogs_bal FROM TABLE lt_bal ACCEPTING DUPLICATE KEYS.
+
+    COMMIT WORK.
+
+  ENDIF.
+
+ENDFORM.
+
+FORM skip_and_dispatch_next USING p_bukrs TYPE bukrs.
+
+  DATA: lv_ready TYPE abap_bool.
+
+  SELECT *
+    FROM y0000co_cogs_que
+    INTO TABLE @DATA(lt_next)
+    UP TO 1 ROWS
+    WHERE bukrs  = @p_bukrs
+      AND status = 'Q'
+    ORDER BY seq_id ASCENDING.
+
+  READ TABLE lt_next INTO DATA(ls_next) INDEX 1.
+
+  IF sy-subrc <> 0.
+    RETURN.
+  ENDIF.
+
+  PERFORM ensure_period_ready USING ls_next-bukrs ls_next-fiscyearper CHANGING lv_ready.
+
+  IF lv_ready = abap_false.
+
+    UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = ls_next-seq_id.
+    COMMIT WORK.
+
+    PERFORM skip_and_dispatch_next USING p_bukrs.
+    RETURN.
+
+  ENDIF.
+
+  DATA(lv_started_at_skip) = VALUE timestamp( ).
+  GET TIME STAMP FIELD lv_started_at_skip.
+
+  UPDATE y0000co_cogs_que
+     SET status     = 'R'
+         started_at = lv_started_at_skip
+   WHERE seq_id = ls_next-seq_id.
+  COMMIT WORK.
+
+  PERFORM submit_chained_job USING ls_next-bukrs ls_next-fiscyearper ls_next-seq_id.
+
+ENDFORM.
+
+FORM submit_chained_job USING p_bukrs  TYPE bukrs
+                               p_period TYPE jahrper
+                               p_seq    TYPE i.
+
+  DATA: lv_jobname  TYPE tbtcjob-jobname,
+        lv_jobcount TYPE tbtcjob-jobcount.
+
+  lv_jobname = |Y0000COGS_{ p_bukrs }_{ p_period }_ADMIN|.
+
+  CALL FUNCTION 'JOB_OPEN'
+    EXPORTING
+      jobname          = lv_jobname
+    IMPORTING
+      jobcount         = lv_jobcount
+    EXCEPTIONS
+      cant_create_job  = 1
+      invalid_job_data = 2
+      jobname_missing  = 3
+      OTHERS           = 4.
+
+  IF sy-subrc <> 0.
+    UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = p_seq.
+    COMMIT WORK.
+    RETURN.
+  ENDIF.
+
+  SELECT SINGLE valckm3, valcheck, prcdif, valtol
+    FROM y0000co_cogs_que
+    INTO @DATA(ls_valflags)
+    WHERE seq_id = @p_seq.
+
+  SUBMIT y0000co_cogs_admin
+    WITH s_bukrs  EQ p_bukrs
+    WITH s_period EQ p_period
+    WITH p_save   = 'X'
+    WITH p_del    = ''
+    WITH p_ref    = ''
+    WITH p_usermd = ''
+    WITH p_confs  = 'X'
+    WITH p_chain  = 'X'
+    WITH p_qseq   = p_seq
+    WITH p_valck3 = ls_valflags-valckm3
+    WITH p_valchk = ls_valflags-valcheck
+    WITH p_prcdif = ls_valflags-prcdif
+    WITH p_valtol = ls_valflags-valtol
+    VIA JOB lv_jobname NUMBER lv_jobcount
+    AND RETURN.
+
+  CALL FUNCTION 'JOB_CLOSE'
+    EXPORTING
+      jobcount             = lv_jobcount
+      jobname              = lv_jobname
+      strtimmed            = 'X'
+    EXCEPTIONS
+      cant_start_immediate = 1
+      invalid_startdate    = 2
+      jobname_missing      = 3
+      job_close_failed     = 4
+      job_nosteps          = 5
+      job_notex            = 6
+      lock_failed          = 7
+      OTHERS               = 8.
+
+  IF sy-subrc <> 0.
+    UPDATE y0000co_cogs_que SET status = 'E' WHERE seq_id = p_seq.
+    COMMIT WORK.
+    RETURN.
+  ENDIF.
+
+  UPDATE y0000co_cogs_que SET jobcount = lv_jobcount WHERE seq_id = p_seq.
+  COMMIT WORK.
+
+ENDFORM.
+
+FORM update_worklist
+  USING p_run_id TYPE y0000co_run_id
+        p_bukrs  TYPE bukrs
+        p_werks  TYPE werks_d
+        p_period TYPE jahrper.
+
+  DATA: lt_worklist TYPE STANDARD TABLE OF y0000co_cogs_wli.
+
+  CLEAR lt_worklist[].
+
+  LOOP AT gt_result ASSIGNING FIELD-SYMBOL(<fs_result>).
+
+    APPEND VALUE y0000co_cogs_wli(
+      run_id      = p_run_id
+      bukrs       = p_bukrs
+      werks       = p_werks
+      matnr       = <fs_result>-matnr
+      fiscyearper = p_period
+      status      = 'S'
+    ) TO lt_worklist.
+
+  ENDLOOP.
+
+  IF lt_worklist[] IS NOT INITIAL.
+    LOOP AT lt_worklist INTO DATA(ls_worklist).
+      INSERT y0000co_cogs_wli FROM ls_worklist.
+    ENDLOOP.
+  ENDIF.
+
+  LOOP AT gt_blocked_wli INTO DATA(ls_blocked).
+    INSERT y0000co_cogs_wli FROM ls_blocked.
+  ENDLOOP.
+
+  CLEAR gt_blocked_wli[].
+
+  COMMIT WORK.
+
+ENDFORM.
+
+FORM validate_sequence_local
+  USING    p_bukrs  TYPE bukrs
+           p_period TYPE jahrper
+  CHANGING p_msg    TYPE string.
+
+  CLEAR p_msg.
+
+  SELECT SINGLE MAX( fiscyearper )
+    FROM y0000co_cogs_per
+    WHERE bukrs  = @p_bukrs
+      AND status = 'S'
+    INTO @DATA(lv_last_saved).
+
+  CHECK lv_last_saved IS NOT INITIAL.
+
+  DATA(lv_year)   = lv_last_saved(4).
+  DATA(lv_period) = lv_last_saved+4(3).
+
+  IF lv_period >= '012'.
+    lv_period = '001'.
+    lv_year   = lv_year + 1.
+  ELSE.
+    lv_period = lv_period + 1.
+  ENDIF.
+
+  DATA(lv_expected) = |{ lv_year }{ lv_period }|.
+
+  IF p_period <> lv_expected.
+    p_msg = |{ p_bukrs }/{ p_period }: out of sequence (expected: { lv_expected }, last saved: { lv_last_saved }).|.
+  ENDIF.
+
+ENDFORM.

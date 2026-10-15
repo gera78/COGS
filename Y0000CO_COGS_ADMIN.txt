@@ -1,0 +1,109 @@
+*----------------------------------------------------------------------*
+* Description : Administrative console - 6 operating modes: query,
+*                debug, official save, delete, build reference,
+*                validation (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_ADMIN
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Single entry point for every administrative operation on the COGS
+*  landed-cost solution: query, debug tracing, official persistence
+*  (Save), deletion with cascade, rebuilding the allocation reference
+*  tables, and ad-hoc CKM3/consistency validation.
+*
+*  Used by the functional team/solution administrator to run the
+*  official monthly close, investigate a specific calculation, or re-
+*  run validations without going through Y0000CO_COGS_SCHED or
+*  Y0000CO_COGS_AUTORUN.
+*
+*  Typical business use:
+*  Run by whoever owns the COGS solution to close a period officially,
+*  delete/reprocess a period, or rebuild the rateio reference after a
+*  new VAS family appears.
+*
+*  Main Steps
+*  1. CHECK_PARAM_ADM validates the selection screen (BUKRS/WERKS required
+*     in Admin, except in chained/background/debug modes).
+*  2. Based on the selected radio button
+*     (P_USERMD/P_DBUG/P_SAVE/P_DEL/P_REF/P_VAL), dispatches to the
+*     matching EXECUTE_* or DISPATCH_VALIDATION_ONLY form.
+*  3. Each mode reuses the shared calculation engine (F01) and persistence
+*     layer (F02) as needed.
+*  4. CHECK_JOB_EXECUTION runs at the end to continue a chained background
+*     run (P_CHAIN='X') when submitted by Y0000CO_COGS_SCHED/AUTORUN.
+*
+*  Important technical notes from development:
+*  - Only periods with status 'S' (Saved) are visible to P_VAL and to
+*    CKM3/CHECK validation dispatch.
+*  - P_SAVE requires P_CONFS ("Confirm save") to be checked - a safety
+*    lock against accidental writes.
+*  - A legacy EXECUTE_SAVE_LEGACY form remains in the code but is not
+*    exposed on the current screen; it must not be used in the standard
+*    flow.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Report Y0000CO_COGS_ADMIN
+*&---------------------------------------------------------------------*
+REPORT y0000co_cogs_admin NO STANDARD PAGE HEADING.
+
+INCLUDE y0000co_cogs_top.
+INCLUDE y0000co_cogs_scr.
+INCLUDE y0000co_cogs_scr_adm.
+INCLUDE y0000co_cogs_alv.
+INCLUDE y0000co_cogs_f01.
+INCLUDE y0000co_cogs_f02.
+
+
+INITIALIZATION.
+
+AT SELECTION-SCREEN.
+
+AT SELECTION-SCREEN OUTPUT.
+
+  INCLUDE y0000co_cogs_sso_adm.
+
+*---------------------------------------------------------------------*
+* START-OF-SELECTION
+*---------------------------------------------------------------------*
+START-OF-SELECTION.
+
+  PERFORM check_param_adm.
+
+  CASE abap_true.
+
+    WHEN p_usermd.
+      PERFORM execute_user_mode.
+
+    WHEN p_dbug.
+      PERFORM execute_debug_mode.
+
+    WHEN p_save.
+      PERFORM execute_save.
+
+    WHEN p_del.
+      PERFORM execute_delete.
+
+    WHEN p_ref.
+      PERFORM execute_build_reference.
+
+    WHEN p_val.
+      PERFORM dispatch_validation_only.
+
+
+  ENDCASE.
+
+
+  PERFORM check_job_execution.

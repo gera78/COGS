@@ -1,0 +1,89 @@
+*----------------------------------------------------------------------*
+* Description : Base selection screen shared by Y0000CO_COGS and
+*                Y0000CO_COGS_ADMIN (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_SCR
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*                                                                      *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Defines the common selection-screen elements used by both the plain
+*  query report and the Admin console: scope
+*  (BUKRS/WERKS/MATNR/PERIOD), output composition checkboxes
+*  (item/period-total lines, label mode), and the ALV-vs-Excel output
+*  radio group with its local/server sub-options.
+*
+*  Used internally as a shared INCLUDE.
+*
+*  Typical business use:
+*  Not run directly - always used as a shared INCLUDE.
+*
+*  Main Steps
+*  1. Block B01 - scope select-options (S_BUKRS/S_WERKS/S_MATNR/S_PERIOD).
+*  2. Block B02 - output composition checkboxes (P_ITEM/P_TOTP/P_LABEL).
+*  3. Block B1/B2 - output mode (P_ALV/P_EXCEL) and Excel destination
+*     (P_LOCAL/P_SERV/P_DIR).
+*
+*  Important technical notes from development:
+*  - P_DIR's visibility is toggled by the shared SSO/SSO_ADM include
+*    logic (screen groups EXC/DIR), not by this include itself.
+*----------------------------------------------------------------------*
+
+*&---------------------------------------------------------------------*
+*& Include Y0000CO_COGS_SCR
+*&---------------------------------------------------------------------*
+
+*---------------------------------------------------------------------*
+* SELECTION-SCREEN
+*---------------------------------------------------------------------*
+
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-t01.
+  SELECT-OPTIONS:
+                  s_bukrs   FOR gs_out-bukrs,
+                  s_werks   FOR gs_out-werks,
+                  s_matnr   FOR gs_out-matnr,
+                  s_period  FOR gs_out-fiscyearper.
+SELECTION-SCREEN END OF BLOCK b01.
+
+
+
+SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE TEXT-t02.
+
+  PARAMETERS :
+    p_item  AS CHECKBOX DEFAULT 'X',
+    p_totp  AS CHECKBOX DEFAULT 'X',
+    p_label AS CHECKBOX DEFAULT 'X'.
+
+SELECTION-SCREEN END OF BLOCK b02.
+
+
+SELECTION-SCREEN BEGIN OF BLOCK b1 WITH FRAME TITLE TEXT-t03.
+
+
+  PARAMETERS:
+    p_alv   RADIOBUTTON GROUP r1 DEFAULT 'X' USER-COMMAND uc,
+    p_excel RADIOBUTTON GROUP r1.
+
+  SELECTION-SCREEN BEGIN OF BLOCK b2 WITH FRAME TITLE TEXT-t04.
+
+    PARAMETERS:
+      p_local RADIOBUTTON GROUP r2 DEFAULT 'X' USER-COMMAND uc MODIF ID exc,
+      p_serv  RADIOBUTTON GROUP r2                              MODIF ID exc.
+
+    PARAMETERS:
+      p_dir TYPE epsf-epsdirnam                                 MODIF ID dir.
+
+
+  SELECTION-SCREEN END OF BLOCK b2.
+
+SELECTION-SCREEN END OF BLOCK b1.
