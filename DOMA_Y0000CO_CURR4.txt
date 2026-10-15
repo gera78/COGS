@@ -6,4 +6,4 @@ Lowercase        :
 Sign             : X
 Conversion exit  :
 Value table      :
-Last changed     : AMORIMM 2026-08-19
+Last changed     : PETRINIL 2026-02-19

@@ -1,0 +1,11 @@
+DTEL Y0000CO_PU_BSX - GR/IR Imp FX PU
+Domain           : Y0000CO_CURR4
+Data type        : CURR
+Length / Decimals: 15 / 4
+Short label      : GR/IR FXPU
+Medium label     : GR/IR Imp FX PU
+Long label       : GR/IR Imp FX PU
+Heading          : GR/IR Imp FX PU
+Search help      :
+Parameter ID     :
+Last changed     : PETRINIL 2026-02-20
