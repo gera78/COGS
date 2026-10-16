@@ -5512,12 +5512,16 @@ ENDFORM.
 *& Called by FILL_OUT_ITEM before the item is appended, while GV_* still
 *& hold the values of that item. Only goods issues of in-scope
 *& companies and only in the final pass (not in the allocation pass).
+*& Base value = WRX_IC of the same line (GV_VL_GR_IC, GR in the first
+*& GR currency RKCUR - see CALC_GR_IC_RATE), so GI_MRATE = MRATE x WRX_IC.
+*& The M rate therefore starts from RKCUR (RHCUR when RKCUR is blank).
 *&---------------------------------------------------------------------*
 FORM fx_calc_item.
 
   DATA: lv_rate  TYPE ty_num,
         lv_valid TYPE abap_bool,
         lv_date  TYPE budat,
+        lv_from  TYPE waers,
         lv_text  TYPE char80.
 
   CHECK gv_fx_active = abap_true
@@ -5545,22 +5549,24 @@ FORM fx_calc_item.
     ENDIF.
   ENDIF.
 
-  PERFORM fx_get_rate USING gv_rhcur gv_gi_curr lv_date
+  lv_from = COND #( WHEN gv_1stcur IS NOT INITIAL THEN gv_1stcur ELSE gv_rhcur ).
+
+  PERFORM fx_get_rate USING lv_from gv_gi_curr lv_date
                       CHANGING lv_rate lv_valid.
 
   IF lv_valid = abap_false.
-    lv_text = |No M rate { gv_rhcur }->{ gv_gi_curr } on { lv_date DATE = ISO } - not accumulated|.
+    lv_text = |No M rate { lv_from }->{ gv_gi_curr } on { lv_date DATE = ISO } - not accumulated|.
     PERFORM fx_log USING lv_text.
     RETURN.
   ENDIF.
 
-  gv_gi_mrate_acc   = gv_gi_mrate_acc   + gv_vl_gr * lv_rate.
-  gv_gi_invcurr_acc = gv_gi_invcurr_acc + gv_vl_gr.
+  gv_gi_mrate_acc   = gv_gi_mrate_acc   + gv_vl_gr_ic * lv_rate.
+  gv_gi_invcurr_acc = gv_gi_invcurr_acc + gv_vl_gr_ic.
 
   gs_out_item-gi_curr        = gv_gi_curr.
   gs_out_item-mrate          = lv_rate.
-  gs_out_item-gi_mrate       = gv_vl_gr * lv_rate.
-  gs_out_item-gi_invcurr     = gv_vl_gr.
+  gs_out_item-gi_mrate       = gv_vl_gr_ic * lv_rate.
+  gs_out_item-gi_invcurr     = gv_vl_gr_ic.
   gs_out_item-gi_mrate_acc   = gv_gi_mrate_acc.
   gs_out_item-gi_invcurr_acc = gv_gi_invcurr_acc.
 

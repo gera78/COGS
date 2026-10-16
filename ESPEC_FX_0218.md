@@ -8,9 +8,9 @@ Especificação e plano de implementação para aprovação. Nenhum código foi 
 |---|---|
 | Escopo | `RBUKRS` em `gr_fx_bukrs` (= 0218) e `BLART` em `gr_fx_blart` (= WL). Ranges globais, fáceis de ampliar |
 | GI_CURR | Moeda do país da **planta**: T001W-LAND1 → T005-WAERS. Uma moeda por planta, definitiva |
-| MRATE | Taxa tipo **M**, de **RHCUR** para **GI_CURR**, na **BUDAT** da linha. Aceita se VALID_FROM ≤ 45 dias antes da BUDAT. RHCUR = GI_CURR → taxa 1 |
-| GI_MRATE | GR × MRATE (GR = `gv_vl_gr`, base HSL) |
-| GI_INVCURR | GR original |
+| MRATE | Taxa tipo **M**, da moeda do WRX_IC (**RKCUR**; RHCUR se vazio) para **GI_CURR**, na **BUDAT** da linha. Aceita se VALID_FROM ≤ 45 dias antes da BUDAT. Moedas iguais → taxa 1 |
+| GI_MRATE | **WRX_IC** da mesma linha × MRATE (`gv_vl_gr_ic`, coluna AF da planilha) |
+| GI_INVCURR | WRX_IC da linha |
 | GI_MRATE_ACC | Σ GI_MRATE dos WL, desde 2023012 (`GC_GOLIVE_FLOOR`) |
 | GI_INVCURR_ACC | Σ GI_INVCURR dos WL, desde 2023012 |
 | GI_FX | GI_MRATE_ACC / GI_INVCURR_ACC; 0 se divisor = 0 |
