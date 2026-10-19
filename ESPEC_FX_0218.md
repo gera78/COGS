@@ -14,7 +14,7 @@ Especificação e plano de implementação para aprovação. Nenhum código foi 
 | GI_MRATE_ACC | Σ GI_MRATE dos WL, desde 2023012 (`GC_GOLIVE_FLOOR`) |
 | GI_INVCURR_ACC | Σ GI_INVCURR dos WL, desde 2023012 |
 | GI_FX | GI_MRATE_ACC / GI_INVCURR_ACC; 0 se divisor = 0 |
-| DOC_FX | HSL / WSL da linha; 0 se WSL = 0. Calculado nos WL de **todas as empresas** (não só da 0218) |
+| DOC_FX | HSL / WSL da linha; 0 se WSL = 0. Calculado em **todas as linhas de item**, de qualquer empresa e qualquer BLART |
 | Sem taxa válida | Linha não acumula; campos de linha ficam vazios; registrada no log |
 | Estorno de WL | Documento original (`ACDOCA-XREVERSED = 'X'`) acumula normalmente, com a taxa da sua BUDAT. Documento de estorno (`ACDOCA-XREVERSING = 'X'`) entra com sinal invertido usando a **taxa da BUDAT do original** (original = `BKPF-STBLG/STJAH` do estorno → `BKPF-BUDAT`). Original + estorno somam zero nos dois acumuladores, sem resíduo de câmbio, independente de caírem no mesmo período ou em execuções diferentes. Original não encontrado → taxa da BUDAT do próprio estorno + log. **Tratamento pendente de validação do chefe** |
 
@@ -25,7 +25,7 @@ Plantas com conversão efetiva hoje: 9020 (SEK), 9060 (PLN), 9170 (GBP). Demais 
 | Linha | Campos preenchidos |
 |---|---|
 | WL da 0218 (TYPE `IT`) | GI_CURR, MRATE, GI_MRATE, GI_INVCURR, GI_MRATE_ACC, GI_INVCURR_ACC, GI_FX, DOC_FX |
-| WL das demais empresas (TYPE `IT`) | DOC_FX |
+| Demais linhas de item (TYPE `IT`), qualquer empresa e BLART | DOC_FX |
 | PERIOD TOTAL (TYPE `PT`) das plantas da 0218 | GI_CURR, GI_MRATE_ACC, GI_INVCURR_ACC, GI_FX (lidos pelo BW). Campos existentes da PT não mudam e não há linhas novas |
 | Demais linhas | Vazios |
 
