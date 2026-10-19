@@ -1501,6 +1501,12 @@ FORM fill_out_item.
 
   gs_out_item-fx            = gv_vl_fx.
 
+  " DOC_FX (HSL / WSL) - goods issues of every company code; the other
+  " GI FX fields only for the companies in GR_FX_BUKRS (FX_CALC_ITEM)
+  IF gv_blart IN gr_fx_blart.
+    PERFORM fx_ratio USING gv_vl_hsl gv_vl_wsl CHANGING gs_out_item-doc_fx.
+  ENDIF.
+
   PERFORM fx_calc_item.
 
   IF lv_print IS NOT INITIAL.
@@ -5527,8 +5533,6 @@ FORM fx_calc_item.
   CHECK gv_fx_active = abap_true
     AND gv_avg IS INITIAL
     AND gv_blart IN gr_fx_blart.
-
-  PERFORM fx_ratio USING gv_vl_hsl gv_vl_wsl CHANGING gs_out_item-doc_fx.
 
   IF gv_gi_curr IS INITIAL.
     lv_text = |No country currency for plant { gv_werks }|.
