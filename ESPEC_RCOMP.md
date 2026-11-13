@@ -38,13 +38,14 @@ Exemplo de De/Para:
 - Abre um ALV editável com a tabela inteira (não usa período/BUKRS/WERKS da
   tela de seleção).
 - Linhas são incluídas, alteradas e eliminadas pelos botões do próprio grid; o
-  botão Gravar da barra de ferramentas grava na `Y0000CO_COGS_RCP`.
+  botão **Save** na barra do grid (e o Gravar standard) grava na
+  `Y0000CO_COGS_RCP`.
 - Validações ao gravar: os três campos obrigatórios; `BUKRS` existe na `T001`;
   `WERKS` existe na `T001W` e pertence ao `BUKRS` (`T001K`); `RCOMP` existe na
   `T880`; `BUKRS` + `WERKS` sem repetição.
-- Autorização: a mesma da SM30 (`VIEW_AUTHORITY_CHECK`, modificar). Sem
-  autorização, ou com a tabela bloqueada por outro usuário, abre só para
-  exibição.
+- Acesso controlado pelo próprio `Y0000CO_COGS_ADMIN` (sem verificação de
+  autorização de tabela). Com a tabela bloqueada por outro usuário, abre só
+  para exibição e o título do grid informa quem está com o bloqueio.
 - Não usa dynpro, status GUI nem texto de seleção criados à mão: tela é
   `REUSE_ALV_GRID_DISPLAY_LVC` com o status standard e o texto do radio é
   atribuído no `INITIALIZATION`.

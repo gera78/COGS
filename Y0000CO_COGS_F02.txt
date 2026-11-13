@@ -2780,9 +2780,50 @@ ENDFORM.
 *& Editable ALV grid over the whole table (BUKRS, WERKS -> RCOMP):
 *& rows are added / changed / deleted with the grid's own buttons and
 *& written to the database with the Save button of the toolbar.
-*& Without authorization for the table, or while another user holds
-*& the lock, the grid opens in display mode.
+*& A Save button is also added to the grid's own toolbar.
+*& Access is controlled by Y0000CO_COGS_ADMIN itself (no separate table
+*& authorization). While another user holds the lock the grid opens in
+*& display mode and the grid title says so.
 *&---------------------------------------------------------------------*
+CLASS lcl_rcp_events DEFINITION.
+  PUBLIC SECTION.
+    CLASS-METHODS:
+      on_toolbar      FOR EVENT toolbar OF cl_gui_alv_grid
+                      IMPORTING e_object,
+      on_user_command FOR EVENT user_command OF cl_gui_alv_grid
+                      IMPORTING e_ucomm.
+ENDCLASS.
+
+CLASS lcl_rcp_events IMPLEMENTATION.
+
+  METHOD on_toolbar.
+
+    DATA ls_button TYPE stb_button.
+
+    CHECK gv_rcp_edit = abap_true.
+
+    CLEAR ls_button.
+    ls_button-butn_type = 3. " separator
+    APPEND ls_button TO e_object->mt_toolbar.
+
+    CLEAR ls_button.
+    ls_button-function  = 'RCP_SAVE'.
+    ls_button-icon      = icon_system_save.
+    ls_button-text      = 'Save'.
+    ls_button-quickinfo = 'Save De/Para'.
+    APPEND ls_button TO e_object->mt_toolbar.
+
+  ENDMETHOD.
+
+  METHOD on_user_command.
+
+    CHECK e_ucomm = 'RCP_SAVE'.
+    PERFORM rcomp_save_from_grid.
+
+  ENDMETHOD.
+
+ENDCLASS.
+
 FORM execute_rcomp_maintenance.
 
   CONSTANTS lc_table TYPE tabname VALUE 'Y0000CO_COGS_RCP'.
@@ -2790,49 +2831,26 @@ FORM execute_rcomp_maintenance.
   DATA: lt_fcat   TYPE lvc_t_fcat,
         ls_fcat   TYPE lvc_s_fcat,
         ls_layout TYPE lvc_s_layo,
+        lt_events TYPE slis_t_event,
         lv_locked TYPE abap_bool,
         lv_user   TYPE sy-msgv1.
 
   gv_rcp_edit = abap_true.
 
-  " Same authorization as SM30 (S_TABU_DIS / S_TABU_NAM, change)
-  CALL FUNCTION 'VIEW_AUTHORITY_CHECK'
-    EXPORTING
-      view_action                    = 'U'
-      view_name                      = lc_table
-    EXCEPTIONS
-      invalid_action                 = 1
-      no_authority                   = 2
-      no_clientindependent_authority = 3
-      table_not_found                = 4
-      no_linedependent_authority     = 5
-      OTHERS                         = 6.
-  IF sy-subrc <> 0.
-    gv_rcp_edit = abap_false.
-    MESSAGE s398(00) WITH 'No authorization to change' lc_table
-                          '- display only' DISPLAY LIKE 'W'.
-  ENDIF.
-
   " One user at a time
-  IF gv_rcp_edit = abap_true.
-
-    CALL FUNCTION 'ENQUEUE_E_TABLE'
-      EXPORTING
-        mode_rstable   = 'E'
-        tabname        = lc_table
-      EXCEPTIONS
-        foreign_lock   = 1
-        system_failure = 2
-        OTHERS         = 3.
-    IF sy-subrc = 0.
-      lv_locked = abap_true.
-    ELSE.
-      lv_user     = sy-msgv1.
-      gv_rcp_edit = abap_false.
-      MESSAGE s398(00) WITH lc_table 'is being maintained by' lv_user
-                            '- display only' DISPLAY LIKE 'W'.
-    ENDIF.
-
+  CALL FUNCTION 'ENQUEUE_E_TABLE'
+    EXPORTING
+      mode_rstable   = 'E'
+      tabname        = lc_table
+    EXCEPTIONS
+      foreign_lock   = 1
+      system_failure = 2
+      OTHERS         = 3.
+  IF sy-subrc = 0.
+    lv_locked = abap_true.
+  ELSE.
+    lv_user     = sy-msgv1.
+    gv_rcp_edit = abap_false.
   ENDIF.
 
   SELECT *
@@ -2868,8 +2886,15 @@ FORM execute_rcomp_maintenance.
   ls_fcat-outputlen = 14.
   APPEND ls_fcat TO lt_fcat.
 
-  ls_layout-zebra      = abap_true.
-  ls_layout-grid_title = 'COGS - De/Para Company (RCOMP) per Company Code / Plant'.
+  ls_layout-zebra = abap_true.
+  IF gv_rcp_edit = abap_true.
+    ls_layout-grid_title = 'COGS - De/Para Company (RCOMP) per Company Code / Plant'.
+  ELSE.
+    ls_layout-grid_title = |COGS - De/Para RCOMP - DISPLAY ONLY (locked by { lv_user })|.
+  ENDIF.
+
+  " CALLER_EXIT runs once, right after the grid is created
+  lt_events = VALUE #( ( name = 'CALLER_EXIT' form = 'RCOMP_CALLER_EXIT' ) ).
 
   CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY_LVC'
     EXPORTING
@@ -2877,6 +2902,7 @@ FORM execute_rcomp_maintenance.
       i_callback_user_command = 'RCOMP_USER_COMMAND'
       is_layout_lvc           = ls_layout
       it_fieldcat_lvc         = lt_fcat
+      it_events               = lt_events
       i_save                  = space
     TABLES
       t_outtab                = gt_rcp_alv
@@ -2897,26 +2923,63 @@ FORM execute_rcomp_maintenance.
 ENDFORM.
 
 *&---------------------------------------------------------------------*
-*& FORM rcomp_user_command - Save button of the De/Para grid
+*& FORM rcomp_caller_exit - registers the grid events of the De/Para
 *&---------------------------------------------------------------------*
-FORM rcomp_user_command USING r_ucomm     LIKE sy-ucomm
-                              rs_selfield TYPE slis_selfield.
+*& Adds the Save button to the grid toolbar and makes ENTER transfer
+*& what was typed.
+*&---------------------------------------------------------------------*
+FORM rcomp_caller_exit USING ps_data TYPE slis_data_caller_exit.
 
-  DATA: lo_grid  TYPE REF TO cl_gui_alv_grid,
-        lv_valid TYPE c LENGTH 1,
-        lv_ok    TYPE abap_bool.
+  DATA: lo_grid TYPE REF TO cl_gui_alv_grid.
 
-  CHECK r_ucomm = '&DATA_SAVE' AND gv_rcp_edit = abap_true.
-
-  " Brings what was typed in the grid into GT_RCP_ALV
   CALL FUNCTION 'GET_GLOBALS_FROM_SLVC_FULLSCR'
     IMPORTING
       e_grid = lo_grid.
 
-  IF lo_grid IS BOUND.
-    lo_grid->check_changed_data( IMPORTING e_valid = lv_valid ).
-    CHECK lv_valid = abap_true.
-  ENDIF.
+  CHECK lo_grid IS BOUND.
+
+  SET HANDLER lcl_rcp_events=>on_toolbar      FOR lo_grid.
+  SET HANDLER lcl_rcp_events=>on_user_command FOR lo_grid.
+
+  lo_grid->register_edit_event( cl_gui_alv_grid=>mc_evt_enter ).
+  lo_grid->set_ready_for_input( COND #( WHEN gv_rcp_edit = abap_true THEN 1 ELSE 0 ) ).
+  lo_grid->set_toolbar_interactive( ).
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM rcomp_user_command - standard Save button (application toolbar)
+*&---------------------------------------------------------------------*
+FORM rcomp_user_command USING r_ucomm     LIKE sy-ucomm
+                              rs_selfield TYPE slis_selfield.
+
+  CHECK r_ucomm = '&DATA_SAVE'.
+
+  PERFORM rcomp_save_from_grid.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM rcomp_save_from_grid - grid -> GT_RCP_ALV -> validate -> save
+*&---------------------------------------------------------------------*
+FORM rcomp_save_from_grid.
+
+  DATA: lo_grid   TYPE REF TO cl_gui_alv_grid,
+        ls_stable TYPE lvc_s_stbl,
+        lv_valid  TYPE c LENGTH 1,
+        lv_ok     TYPE abap_bool.
+
+  CHECK gv_rcp_edit = abap_true.
+
+  CALL FUNCTION 'GET_GLOBALS_FROM_SLVC_FULLSCR'
+    IMPORTING
+      e_grid = lo_grid.
+
+  CHECK lo_grid IS BOUND.
+
+  " Brings what was typed in the grid into GT_RCP_ALV
+  lo_grid->check_changed_data( IMPORTING e_valid = lv_valid ).
+  CHECK lv_valid = abap_true.
 
   PERFORM rcomp_validate CHANGING lv_ok.
 
@@ -2924,9 +2987,9 @@ FORM rcomp_user_command USING r_ucomm     LIKE sy-ucomm
     PERFORM rcomp_save.
   ENDIF.
 
-  rs_selfield-refresh    = abap_true.
-  rs_selfield-row_stable = abap_true.
-  rs_selfield-col_stable = abap_true.
+  ls_stable-row = abap_true.
+  ls_stable-col = abap_true.
+  lo_grid->refresh_table_display( is_stable = ls_stable ).
 
 ENDFORM.
 
