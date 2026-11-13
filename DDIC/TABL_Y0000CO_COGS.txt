@@ -86,3 +86,4 @@ POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG  
 77     AWREF                          AWREF                          CHAR 10     0                                                                            Reference Doc. Number
 78     AWORG                          AWORG                          CHAR 10     0                                                                            Reference Organizational Units
 79     BWART                          BWART                          CHAR 3      0                                                                            Movement Type (Inventory Management)
+80     RCOMP                          RCOMP_D                        CHAR 6      0                                                                                Company

@@ -1,0 +1,393 @@
+*----------------------------------------------------------------------*
+* Description : One-off helper - creates the DDIC objects of the
+*                Company (RCOMP) change (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_RCOMP_DDIC
+* Author        : AMORIMM
+* Date          : 13.11.2026
+*----------------------------------------------------------------------*
+*  Run in the DEVELOPMENT system only.
+*
+*   1. Creates the De/Para table Y0000CO_COGS_RCP
+*      (MANDT, BUKRS, WERKS -> RCOMP).
+*   2. Appends the field RCOMP (data element RCOMP_D, as T001-RCOMP) at
+*      the end of Y0000CO_COGS and Y0000CO_COGS_DEL.
+*   3. Activates everything, objects recorded in P_TRKORR.
+*
+*  Safe to run more than once: an existing table / field is skipped.
+*  P_TEST = 'X' only lists what would be done.
+*  If a table activation returns RC 8 (database adjustment needed),
+*  finish it in SE14 ("Activate and adjust database", keep data).
+*
+*  NOT done here: the table maintenance generator of Y0000CO_COGS_RCP
+*  (SE11 > Utilities > Table Maintenance Generator) - needed to
+*  maintain the De/Para in SM30.
+*
+*  Selection texts:
+*    P_DEVC 'Package (new table)'  P_TRKORR 'Transport request'
+*    P_TEST 'Test run (no changes)'
+*----------------------------------------------------------------------*
+REPORT y0000co_cogs_rcomp_ddic.
+
+CONSTANTS: gc_map_table TYPE tabname   VALUE 'Y0000CO_COGS_RCP',
+           gc_fieldname TYPE fieldname VALUE 'RCOMP',
+           gc_rollname  TYPE rollname  VALUE 'RCOMP_D'.
+
+DATA: gv_error TYPE abap_bool.
+
+PARAMETERS: p_devc   TYPE devclass OBLIGATORY,
+            p_trkorr TYPE trkorr,
+            p_test   AS CHECKBOX DEFAULT 'X'.
+
+INITIALIZATION.
+  " Default package = package of Y0000CO_COGS
+  SELECT SINGLE devclass FROM tadir
+    WHERE pgmid = 'R3TR' AND object = 'TABL' AND obj_name = 'Y0000CO_COGS'
+    INTO @p_devc.
+
+START-OF-SELECTION.
+
+  IF p_test = abap_false AND p_devc <> '$TMP' AND p_trkorr IS INITIAL.
+    MESSAGE 'Enter the transport request (or use package $TMP)' TYPE 'S'
+      DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  DATA(lv_mode) = COND string( WHEN p_test = abap_true THEN `RCOMP DDIC - TEST RUN`
+                               ELSE `RCOMP DDIC - UPDATE RUN` ).
+  WRITE: / lv_mode,
+         / 'Package:', p_devc, 'Request:', p_trkorr.
+  ULINE.
+
+  PERFORM create_map_table.
+
+  PERFORM extend_table USING 'Y0000CO_COGS'.
+  PERFORM extend_table USING 'Y0000CO_COGS_DEL'.
+
+  ULINE.
+  IF gv_error = abap_true.
+    WRITE: / 'Finished WITH ERRORS - see the lines above.'.
+  ELSE.
+    WRITE: / 'Finished.'.
+  ENDIF.
+
+*&---------------------------------------------------------------------*
+*& FORM create_map_table - De/Para Y0000CO_COGS_RCP
+*&---------------------------------------------------------------------*
+FORM create_map_table.
+
+  DATA: ls_dd02v TYPE dd02v,
+        ls_dd09l TYPE dd09l,
+        lt_dd03p TYPE STANDARD TABLE OF dd03p,
+        lv_rc    TYPE sy-subrc.
+
+  SELECT SINGLE tabname FROM dd02l
+    WHERE tabname = @gc_map_table
+    INTO @DATA(lv_exists).
+  IF sy-subrc = 0.
+    WRITE: / 'TABL', gc_map_table, 'already exists - skipped'.
+    RETURN.
+  ENDIF.
+
+  IF p_test = abap_true.
+    WRITE: / 'TABL', gc_map_table, 'would be created (MANDT, BUKRS, WERKS -> RCOMP)'.
+    RETURN.
+  ENDIF.
+
+  ls_dd02v-tabname    = gc_map_table.
+  ls_dd02v-ddlanguage = sy-langu.
+  ls_dd02v-tabclass   = 'TRANSP'.
+  ls_dd02v-clidep     = abap_true.
+  ls_dd02v-contflag   = 'A'.          " same delivery class as the other COGS tables
+  ls_dd02v-mainflag   = abap_true.    " display/maintenance allowed (SM30)
+  ls_dd02v-exclass    = '1'.          " cannot be enhanced
+  ls_dd02v-ddtext     = 'COGS - De/Para Company (RCOMP) per Plant'.
+
+  ls_dd09l-tabname    = gc_map_table.
+  ls_dd09l-tabkat     = '0'.
+  ls_dd09l-tabart     = 'APPL2'.
+  ls_dd09l-bufallow   = 'N'.
+
+  PERFORM add_field USING gc_map_table 'MANDT' 'MANDT'     abap_true  CHANGING lt_dd03p.
+  PERFORM add_field USING gc_map_table 'BUKRS' 'BUKRS'     abap_true  CHANGING lt_dd03p.
+  PERFORM add_field USING gc_map_table 'WERKS' 'WERKS_D'   abap_true  CHANGING lt_dd03p.
+  PERFORM add_field USING gc_map_table 'RCOMP' gc_rollname abap_false CHANGING lt_dd03p.
+
+  CHECK gv_error = abap_false.
+
+  PERFORM corr_insert USING 'TABL' gc_map_table p_devc CHANGING lv_rc.
+  CHECK lv_rc = 0.
+
+  CALL FUNCTION 'DDIF_TABL_PUT'
+    EXPORTING
+      name              = gc_map_table
+      dd02v_wa          = ls_dd02v
+      dd09l_wa          = ls_dd09l
+    TABLES
+      dd03p_tab         = lt_dd03p
+    EXCEPTIONS
+      tabl_not_found    = 1
+      name_inconsistent = 2
+      tabl_inconsistent = 3
+      put_failure       = 4
+      put_refused       = 5
+      OTHERS            = 6.
+  IF sy-subrc <> 0.
+    WRITE: / 'TABL', gc_map_table, 'PUT failed, subrc', sy-subrc.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'DDIF_TABL_ACTIVATE'
+    EXPORTING
+      name        = gc_map_table
+      auth_chk    = abap_true
+    IMPORTING
+      rc          = lv_rc
+    EXCEPTIONS
+      not_found   = 1
+      put_failure = 2
+      OTHERS      = 3.
+  IF sy-subrc <> 0 OR lv_rc > 4.
+    WRITE: / 'TABL', gc_map_table, 'saved but activation returned rc', lv_rc,
+             '- finish in SE11'.
+    gv_error = abap_true.
+  ELSE.
+    WRITE: / 'TABL', gc_map_table, 'created and activated',
+           / '     -> generate the table maintenance (SE11) to use SM30'.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM add_field - one field of the new table, typed by data element
+*&---------------------------------------------------------------------*
+FORM add_field USING    pv_table    TYPE csequence
+                        pv_field    TYPE csequence
+                        pv_rollname TYPE csequence
+                        pv_key      TYPE abap_bool
+               CHANGING pt_dd03p    TYPE STANDARD TABLE.
+
+  DATA: ls_new TYPE dd03p.
+
+  ls_new-tabname    = pv_table.
+  ls_new-fieldname  = pv_field.
+  ls_new-ddlanguage = sy-langu.
+  ls_new-position   = lines( pt_dd03p ) + 1.
+  ls_new-rollname   = pv_rollname.
+  ls_new-comptype   = 'E'.
+  ls_new-keyflag    = pv_key.
+  ls_new-notnull    = pv_key.
+
+  SELECT SINGLE datatype, leng, decimals FROM dd04l
+    WHERE rollname = @ls_new-rollname AND as4local = 'A'
+    INTO (@ls_new-datatype, @ls_new-leng, @ls_new-decimals).
+  IF sy-subrc <> 0.
+    WRITE: / 'TABL', pv_table, pv_field, 'data element', pv_rollname, 'not active'.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  APPEND ls_new TO pt_dd03p.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM extend_table - appends RCOMP at the end and activates
+*&---------------------------------------------------------------------*
+FORM extend_table USING pv_table TYPE csequence.
+
+  DATA: lv_tabname TYPE tabname,
+        ls_dd02v   TYPE dd02v,
+        ls_dd09l   TYPE dd09l,
+        lt_dd03p   TYPE STANDARD TABLE OF dd03p,
+        lt_dd05m   TYPE STANDARD TABLE OF dd05m,
+        lt_dd08v   TYPE STANDARD TABLE OF dd08v,
+        lt_dd35v   TYPE STANDARD TABLE OF dd35v,
+        lt_dd36m   TYPE STANDARD TABLE OF dd36m,
+        ls_new     TYPE dd03p,
+        lv_pos     TYPE i,
+        lv_rc      TYPE sy-subrc.
+
+  lv_tabname = pv_table.
+
+  CALL FUNCTION 'DDIF_TABL_GET'
+    EXPORTING
+      name          = lv_tabname
+      state         = 'A'
+      langu         = sy-langu
+    IMPORTING
+      dd02v_wa      = ls_dd02v
+      dd09l_wa      = ls_dd09l
+    TABLES
+      dd03p_tab     = lt_dd03p
+      dd05m_tab     = lt_dd05m
+      dd08v_tab     = lt_dd08v
+      dd35v_tab     = lt_dd35v
+      dd36m_tab     = lt_dd36m
+    EXCEPTIONS
+      illegal_input = 1
+      OTHERS        = 2.
+  IF sy-subrc <> 0 OR ls_dd02v-tabname IS INITIAL.
+    WRITE: / 'TABL', lv_tabname, 'not found.'.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  IF line_exists( lt_dd03p[ fieldname = gc_fieldname ] ).
+    WRITE: / 'TABL', lv_tabname, gc_fieldname, 'already exists - skipped'.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_dd03p INTO DATA(ls_old).
+    IF ls_old-position > lv_pos.
+      lv_pos = ls_old-position.
+    ENDIF.
+  ENDLOOP.
+
+  ls_new-tabname    = lv_tabname.
+  ls_new-fieldname  = gc_fieldname.
+  ls_new-ddlanguage = sy-langu.
+  ls_new-position   = lv_pos + 1.
+  ls_new-rollname   = gc_rollname.
+  ls_new-comptype   = 'E'.
+
+  SELECT SINGLE datatype, leng, decimals FROM dd04l
+    WHERE rollname = @gc_rollname AND as4local = 'A'
+    INTO (@ls_new-datatype, @ls_new-leng, @ls_new-decimals).
+  IF sy-subrc <> 0.
+    WRITE: / 'TABL', lv_tabname, gc_fieldname, 'data element', gc_rollname, 'not active'.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  APPEND ls_new TO lt_dd03p.
+
+  IF p_test = abap_true.
+    WRITE: / 'TABL', lv_tabname, gc_fieldname, gc_rollname, 'would be added'.
+    RETURN.
+  ENDIF.
+
+  PERFORM corr_insert USING 'TABL' lv_tabname '' CHANGING lv_rc.
+  CHECK lv_rc = 0.
+
+  CALL FUNCTION 'DDIF_TABL_PUT'
+    EXPORTING
+      name              = lv_tabname
+      dd02v_wa          = ls_dd02v
+      dd09l_wa          = ls_dd09l
+    TABLES
+      dd03p_tab         = lt_dd03p
+      dd05m_tab         = lt_dd05m
+      dd08v_tab         = lt_dd08v
+      dd35v_tab         = lt_dd35v
+      dd36m_tab         = lt_dd36m
+    EXCEPTIONS
+      tabl_not_found    = 1
+      name_inconsistent = 2
+      tabl_inconsistent = 3
+      put_failure       = 4
+      put_refused       = 5
+      OTHERS            = 6.
+  IF sy-subrc <> 0.
+    WRITE: / 'TABL', lv_tabname, 'PUT failed, subrc', sy-subrc.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'DDIF_TABL_ACTIVATE'
+    EXPORTING
+      name        = lv_tabname
+      auth_chk    = abap_true
+    IMPORTING
+      rc          = lv_rc
+    EXCEPTIONS
+      not_found   = 1
+      put_failure = 2
+      OTHERS      = 3.
+  IF sy-subrc <> 0 OR lv_rc > 4.
+    WRITE: / 'TABL', lv_tabname, 'saved but activation returned rc', lv_rc,
+             '- finish in SE11/SE14 (activate and adjust database, keep data)'.
+    gv_error = abap_true.
+  ELSE.
+    WRITE: / 'TABL', lv_tabname, gc_fieldname, 'added and activated'.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM corr_insert - records the object in P_TRKORR (and, for a new
+*& object, creates its TADIR entry in P_DEVC)
+*&---------------------------------------------------------------------*
+FORM corr_insert USING    pv_type     TYPE csequence
+                          pv_name     TYPE csequence
+                          pv_devclass TYPE csequence
+                 CHANGING pv_rc       TYPE sy-subrc.
+
+  DATA: lv_object   TYPE string,
+        lv_objtype  TYPE tadir-object,
+        lv_objname  TYPE tadir-obj_name,
+        lv_devclass TYPE tadir-devclass,
+        lv_lang     TYPE tadir-masterlang.
+
+  CLEAR pv_rc.
+
+  lv_objtype  = pv_type.
+  lv_objname  = pv_name.
+  lv_devclass = pv_devclass.
+  lv_lang     = sy-langu.
+
+  IF lv_devclass IS INITIAL.
+    SELECT SINGLE devclass FROM tadir
+      WHERE pgmid = 'R3TR' AND object = @lv_objtype AND obj_name = @lv_objname
+      INTO @lv_devclass.
+  ENDIF.
+
+  " DICT objects are passed as object type + name
+  lv_object = |{ lv_objtype }{ lv_objname }|.
+
+  CALL FUNCTION 'RS_CORR_INSERT'
+    EXPORTING
+      object              = lv_object
+      object_class        = 'DICT'
+      mode                = 'I'
+      global_lock         = abap_true
+      devclass            = lv_devclass
+      korrnum             = p_trkorr
+      master_language     = lv_lang
+      suppress_dialog     = abap_true
+    EXCEPTIONS
+      cancelled           = 1
+      permission_failure  = 2
+      unknown_objectclass = 3
+      OTHERS              = 4.
+  IF sy-subrc <> 0.
+    pv_rc = sy-subrc.
+    WRITE: / pv_type, pv_name, 'could not be recorded in the request, subrc', pv_rc.
+    gv_error = abap_true.
+    RETURN.
+  ENDIF.
+
+  " New object: make sure the TADIR entry exists in the package
+  SELECT SINGLE obj_name FROM tadir
+    WHERE pgmid = 'R3TR' AND object = @lv_objtype AND obj_name = @lv_objname
+    INTO @DATA(lv_tadir).
+  CHECK sy-subrc <> 0.
+
+  CALL FUNCTION 'TR_TADIR_INTERFACE'
+    EXPORTING
+      wi_test_modus       = space
+      wi_tadir_pgmid      = 'R3TR'
+      wi_tadir_object     = lv_objtype
+      wi_tadir_obj_name   = lv_objname
+      wi_tadir_devclass   = lv_devclass
+      wi_tadir_masterlang = lv_lang
+    EXCEPTIONS
+      OTHERS              = 1.
+  IF sy-subrc <> 0.
+    pv_rc = 9.
+    WRITE: / pv_type, pv_name, 'TADIR entry could not be created'.
+    gv_error = abap_true.
+  ENDIF.
+
+ENDFORM.

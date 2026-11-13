@@ -166,6 +166,8 @@ FORM adjust_salv_columns USING pr_salv TYPE REF TO cl_salv_table.
   set_col 'BWART'         'Mov Type'.
   set_col 'BWTEXT'        'Mov Type Description'.
 
+  set_col 'RCOMP'         'Company'.
+
 ENDFORM.
 
 FORM build_excel CHANGING cv_xstring TYPE xstring.
@@ -391,6 +393,8 @@ FORM build_field_catalog.
   add_fcat: 'AWREF'       'Reference Doc'.
   add_fcat: 'BWART'       'Mov Type'.
   add_fcat: 'BWTEXT'      'Mov Type Description'.
+
+  add_fcat: 'RCOMP'       'Company'.
 
 
 IF p_label = abap_true.

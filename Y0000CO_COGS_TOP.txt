@@ -178,6 +178,8 @@ TYPES: BEGIN OF ty_out,
          bwart         TYPE mseg-bwart,
          bwtext        TYPE t156ht-btext,
 
+         rcomp         TYPE t001-rcomp, " Company (De/Para Y0000CO_COGS_RCP or T001)
+
 
 
        END OF ty_out.
@@ -191,6 +193,28 @@ TYPES: BEGIN OF ty_bp,
          lifnr     TYPE acdoca-lifnr,
          kunnr     TYPE acdoca-kunnr,
        END OF ty_bp.
+
+*---------------------------------------------------------------------*
+* RCOMP - Company (T001-RCOMP) saved on every Y0000CO_COGS line
+*---------------------------------------------------------------------*
+* The De/Para table Y0000CO_COGS_RCP (BUKRS + WERKS -> RCOMP) has
+* priority; without an entry there the original T001-RCOMP of the
+* company code is used. Both are cached by GET_RCOMP (F01).
+TYPES: BEGIN OF ty_rcomp_map,
+         bukrs TYPE bukrs,
+         werks TYPE werks_d,
+         rcomp TYPE t001-rcomp,
+       END OF ty_rcomp_map,
+       BEGIN OF ty_rcomp_t001,
+         bukrs TYPE bukrs,
+         rcomp TYPE t001-rcomp,
+       END OF ty_rcomp_t001.
+
+DATA: gt_rcomp_map    TYPE HASHED TABLE OF ty_rcomp_map
+                      WITH UNIQUE KEY bukrs werks,
+      gt_rcomp_t001   TYPE HASHED TABLE OF ty_rcomp_t001
+                      WITH UNIQUE KEY bukrs,
+      gv_rcomp_loaded TYPE abap_bool.
 
 DATA: gt_acdoca     TYPE STANDARD TABLE OF ty_acdoca,
       gt_acdoca_frl TYPE STANDARD TABLE OF ty_acdoca,

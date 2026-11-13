@@ -1891,6 +1891,8 @@ FORM process_save_plant
     PERFORM apply_carryforward.
 
     IF gt_out[] IS NOT INITIAL.
+      " carry-forward only: GET_AUX_DATA is not called on this path
+      PERFORM get_rcomp.
       PERFORM save_cogs_output USING p_run_id CHANGING p_count.
       PERFORM save_precision_balance.
     ENDIF.

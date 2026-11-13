@@ -89,3 +89,4 @@ POS  K FIELD                          DATA ELEMENT / TYPE            DTYP LENG  
 80     DELETED_BY                     USNAM                          CHAR 12     0                                                                            User Name
 81     DELETED_AT                     TIMESTAMP                      DEC  15     0                                                                            UTC Time Stamp in Short Form (YYYYMMDDhhmmss)
 82     ORIGINAL_RUN_ID                Y0000CO_RUN_ID                 INT4 10     0                                                                            COGS Run ID
+83     RCOMP                          RCOMP_D                        CHAR 6      0                                                                                Company
