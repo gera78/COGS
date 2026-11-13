@@ -2960,13 +2960,16 @@ FORM rcomp_pbo.
     RETURN.
   ENDIF.
 
-  " Grid docked on the selection screen (no dynpro to create by hand)
+  " Grid docked on the selection screen (no dynpro to create by hand).
+  " The extension is larger than any window on purpose: the container
+  " takes the whole screen and the empty selection-screen area (with
+  " the help line RCP_TXT) is not shown.
   CREATE OBJECT go_rcp_dock
     EXPORTING
       repid                       = sy-repid
       dynnr                       = sy-dynnr
-      side                        = cl_gui_docking_container=>dock_at_bottom
-      ratio                       = 85
+      side                        = cl_gui_docking_container=>dock_at_left
+      extension                   = 9999
     EXCEPTIONS
       cntl_error                  = 1
       cntl_system_error           = 2
@@ -3012,6 +3015,12 @@ FORM rcomp_pbo.
 
   ls_layout-zebra    = abap_true.
   ls_layout-sel_mode = 'A'.   " row selection, for Delete row
+
+  " The help line of the screen is hidden behind the grid, so the
+  " display-only notice goes in the grid title
+  IF gv_rcp_edit = abap_false.
+    ls_layout-grid_title = rcp_txt.
+  ENDIF.
 
   SET HANDLER lcl_rcp_events=>on_toolbar      FOR go_rcp_grid.
   SET HANDLER lcl_rcp_events=>on_user_command FOR go_rcp_grid.
