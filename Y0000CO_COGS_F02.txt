@@ -2773,3 +2773,301 @@ FORM validate_sequence_local
   ENDIF.
 
 ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& De/Para Y0000CO_COGS_RCP - maintenance (radio button P_RCP)
+*&---------------------------------------------------------------------*
+*& Editable ALV grid over the whole table (BUKRS, WERKS -> RCOMP):
+*& rows are added / changed / deleted with the grid's own buttons and
+*& written to the database with the Save button of the toolbar.
+*& Without authorization for the table, or while another user holds
+*& the lock, the grid opens in display mode.
+*&---------------------------------------------------------------------*
+FORM execute_rcomp_maintenance.
+
+  CONSTANTS lc_table TYPE tabname VALUE 'Y0000CO_COGS_RCP'.
+
+  DATA: lt_fcat   TYPE lvc_t_fcat,
+        ls_fcat   TYPE lvc_s_fcat,
+        ls_layout TYPE lvc_s_layo,
+        lv_locked TYPE abap_bool,
+        lv_user   TYPE sy-msgv1.
+
+  gv_rcp_edit = abap_true.
+
+  " Same authorization as SM30 (S_TABU_DIS / S_TABU_NAM, change)
+  CALL FUNCTION 'VIEW_AUTHORITY_CHECK'
+    EXPORTING
+      view_action                    = 'U'
+      view_name                      = lc_table
+    EXCEPTIONS
+      invalid_action                 = 1
+      no_authority                   = 2
+      no_clientindependent_authority = 3
+      table_not_found                = 4
+      no_linedependent_authority     = 5
+      OTHERS                         = 6.
+  IF sy-subrc <> 0.
+    gv_rcp_edit = abap_false.
+    MESSAGE s398(00) WITH 'No authorization to change' lc_table
+                          '- display only' DISPLAY LIKE 'W'.
+  ENDIF.
+
+  " One user at a time
+  IF gv_rcp_edit = abap_true.
+
+    CALL FUNCTION 'ENQUEUE_E_TABLE'
+      EXPORTING
+        mode_rstable   = 'E'
+        tabname        = lc_table
+      EXCEPTIONS
+        foreign_lock   = 1
+        system_failure = 2
+        OTHERS         = 3.
+    IF sy-subrc = 0.
+      lv_locked = abap_true.
+    ELSE.
+      lv_user     = sy-msgv1.
+      gv_rcp_edit = abap_false.
+      MESSAGE s398(00) WITH lc_table 'is being maintained by' lv_user
+                            '- display only' DISPLAY LIKE 'W'.
+    ENDIF.
+
+  ENDIF.
+
+  SELECT *
+    FROM y0000co_cogs_rcp
+    INTO TABLE @gt_rcp_alv
+   ORDER BY bukrs, werks.
+
+  gt_rcp_db = gt_rcp_alv.
+
+  " Field catalog from the table itself: texts, F4 and the ALPHA
+  " conversion of RCOMP (108 -> 000108) come from the dictionary
+  CLEAR ls_fcat.
+  ls_fcat-fieldname = 'BUKRS'.
+  ls_fcat-ref_table = lc_table.
+  ls_fcat-ref_field = 'BUKRS'.
+  ls_fcat-edit      = gv_rcp_edit.
+  ls_fcat-outputlen = 14.
+  APPEND ls_fcat TO lt_fcat.
+
+  CLEAR ls_fcat.
+  ls_fcat-fieldname = 'WERKS'.
+  ls_fcat-ref_table = lc_table.
+  ls_fcat-ref_field = 'WERKS'.
+  ls_fcat-edit      = gv_rcp_edit.
+  ls_fcat-outputlen = 10.
+  APPEND ls_fcat TO lt_fcat.
+
+  CLEAR ls_fcat.
+  ls_fcat-fieldname = 'RCOMP'.
+  ls_fcat-ref_table = lc_table.
+  ls_fcat-ref_field = 'RCOMP'.
+  ls_fcat-edit      = gv_rcp_edit.
+  ls_fcat-outputlen = 14.
+  APPEND ls_fcat TO lt_fcat.
+
+  ls_layout-zebra      = abap_true.
+  ls_layout-grid_title = 'COGS - De/Para Company (RCOMP) per Company Code / Plant'.
+
+  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY_LVC'
+    EXPORTING
+      i_callback_program      = sy-repid
+      i_callback_user_command = 'RCOMP_USER_COMMAND'
+      is_layout_lvc           = ls_layout
+      it_fieldcat_lvc         = lt_fcat
+      i_save                  = space
+    TABLES
+      t_outtab                = gt_rcp_alv
+    EXCEPTIONS
+      program_error           = 1
+      OTHERS                  = 2.
+  IF sy-subrc <> 0.
+    MESSAGE s398(00) WITH 'Error displaying' lc_table DISPLAY LIKE 'E'.
+  ENDIF.
+
+  IF lv_locked = abap_true.
+    CALL FUNCTION 'DEQUEUE_E_TABLE'
+      EXPORTING
+        mode_rstable = 'E'
+        tabname      = lc_table.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM rcomp_user_command - Save button of the De/Para grid
+*&---------------------------------------------------------------------*
+FORM rcomp_user_command USING r_ucomm     LIKE sy-ucomm
+                              rs_selfield TYPE slis_selfield.
+
+  DATA: lo_grid  TYPE REF TO cl_gui_alv_grid,
+        lv_valid TYPE c LENGTH 1,
+        lv_ok    TYPE abap_bool.
+
+  CHECK r_ucomm = '&DATA_SAVE' AND gv_rcp_edit = abap_true.
+
+  " Brings what was typed in the grid into GT_RCP_ALV
+  CALL FUNCTION 'GET_GLOBALS_FROM_SLVC_FULLSCR'
+    IMPORTING
+      e_grid = lo_grid.
+
+  IF lo_grid IS BOUND.
+    lo_grid->check_changed_data( IMPORTING e_valid = lv_valid ).
+    CHECK lv_valid = abap_true.
+  ENDIF.
+
+  PERFORM rcomp_validate CHANGING lv_ok.
+
+  IF lv_ok = abap_true.
+    PERFORM rcomp_save.
+  ENDIF.
+
+  rs_selfield-refresh    = abap_true.
+  rs_selfield-row_stable = abap_true.
+  rs_selfield-col_stable = abap_true.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM rcomp_validate - checks GT_RCP_ALV before saving
+*&---------------------------------------------------------------------*
+*& Empty rows are dropped. Every other row needs BUKRS (T001), WERKS
+*& (T001W, and of that company code when T001K says so) and RCOMP
+*& (T880); BUKRS + WERKS cannot be repeated.
+*&---------------------------------------------------------------------*
+FORM rcomp_validate CHANGING pv_ok TYPE abap_bool.
+
+  DATA: lv_bukrs TYPE bukrs,
+        lv_row   TYPE string,
+        lv_key   TYPE string,
+        ls_prev  TYPE y0000co_cogs_rcp.
+
+  pv_ok = abap_false.
+
+  DELETE gt_rcp_alv WHERE bukrs IS INITIAL
+                      AND werks IS INITIAL
+                      AND rcomp IS INITIAL.
+
+  LOOP AT gt_rcp_alv ASSIGNING FIELD-SYMBOL(<fs_rcp>).
+
+    lv_row = |Row { sy-tabix }:|.
+    <fs_rcp>-mandt = sy-mandt.
+
+    CALL FUNCTION 'CONVERSION_EXIT_ALPHA_INPUT'
+      EXPORTING
+        input  = <fs_rcp>-rcomp
+      IMPORTING
+        output = <fs_rcp>-rcomp.
+
+    IF <fs_rcp>-bukrs IS INITIAL OR <fs_rcp>-werks IS INITIAL
+       OR <fs_rcp>-rcomp IS INITIAL.
+      MESSAGE s398(00) WITH lv_row 'fill Company Code, Plant and Company'
+                       DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    SELECT SINGLE bukrs FROM t001
+      WHERE bukrs = @<fs_rcp>-bukrs
+      INTO @lv_bukrs.
+    IF sy-subrc <> 0.
+      MESSAGE s398(00) WITH lv_row 'Company Code' <fs_rcp>-bukrs
+                            'does not exist (T001)' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    SELECT SINGLE werks FROM t001w
+      WHERE werks = @<fs_rcp>-werks
+      INTO @DATA(lv_werks).
+    IF sy-subrc <> 0.
+      MESSAGE s398(00) WITH lv_row 'Plant' <fs_rcp>-werks
+                            'does not exist (T001W)' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    " Plant of another company code (only when the plant is a
+    " valuation area in T001K)
+    SELECT SINGLE bukrs FROM t001k
+      WHERE bwkey = @<fs_rcp>-werks
+      INTO @lv_bukrs.
+    IF sy-subrc = 0 AND lv_bukrs <> <fs_rcp>-bukrs.
+      lv_key = |belongs to Company Code { lv_bukrs }|.
+      MESSAGE s398(00) WITH lv_row 'Plant' <fs_rcp>-werks lv_key
+                       DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+    SELECT SINGLE rcomp FROM t880
+      WHERE rcomp = @<fs_rcp>-rcomp
+      INTO @DATA(lv_rcomp).
+    IF sy-subrc <> 0.
+      MESSAGE s398(00) WITH lv_row 'Company' <fs_rcp>-rcomp
+                            'does not exist (T880)' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
+  ENDLOOP.
+
+  SORT gt_rcp_alv BY bukrs werks.
+
+  LOOP AT gt_rcp_alv ASSIGNING <fs_rcp>.
+    IF sy-tabix > 1 AND <fs_rcp>-bukrs = ls_prev-bukrs
+                    AND <fs_rcp>-werks = ls_prev-werks.
+      lv_key = |{ <fs_rcp>-bukrs } / { <fs_rcp>-werks }|.
+      MESSAGE s398(00) WITH 'Company Code / Plant' lv_key
+                            'entered more than once' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    ls_prev = <fs_rcp>.
+  ENDLOOP.
+
+  pv_ok = abap_true.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM rcomp_save - writes GT_RCP_ALV to Y0000CO_COGS_RCP
+*&---------------------------------------------------------------------*
+FORM rcomp_save.
+
+  DATA: lt_delete TYPE ty_rcp_tab,
+        lv_lines  TYPE string.
+
+  IF gt_rcp_alv = gt_rcp_db.
+    MESSAGE s398(00) WITH 'No changes to save'.
+    RETURN.
+  ENDIF.
+
+  " Keys that were removed or changed in the grid
+  LOOP AT gt_rcp_db INTO DATA(ls_db).
+    IF NOT line_exists( gt_rcp_alv[ bukrs = ls_db-bukrs
+                                    werks = ls_db-werks ] ).
+      APPEND ls_db TO lt_delete.
+    ENDIF.
+  ENDLOOP.
+
+  IF lt_delete IS NOT INITIAL.
+    DELETE y0000co_cogs_rcp FROM TABLE lt_delete.
+  ENDIF.
+
+  IF gt_rcp_alv IS NOT INITIAL.
+    MODIFY y0000co_cogs_rcp FROM TABLE gt_rcp_alv.
+    IF sy-subrc <> 0.
+      ROLLBACK WORK.
+      MESSAGE s398(00) WITH 'Error saving Y0000CO_COGS_RCP' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+  ENDIF.
+
+  COMMIT WORK AND WAIT.
+
+  gt_rcp_db = gt_rcp_alv.
+
+  " GET_RCOMP reads the De/Para again
+  CLEAR: gt_rcomp_map[], gv_rcomp_loaded.
+
+  lv_lines = |{ lines( gt_rcp_alv ) }|.
+  MESSAGE s398(00) WITH 'De/Para saved -' lv_lines 'entries in Y0000CO_COGS_RCP'.
+
+ENDFORM.

@@ -37,8 +37,10 @@
 *  1. CHECK_PARAM_ADM validates the selection screen (BUKRS/WERKS required
 *     in Admin, except in chained/background/debug modes).
 *  2. Based on the selected radio button
-*     (P_USERMD/P_DBUG/P_SAVE/P_DEL/P_REF/P_VAL), dispatches to the
-*     matching EXECUTE_* or DISPATCH_VALIDATION_ONLY form.
+*     (P_USERMD/P_DBUG/P_SAVE/P_DEL/P_REF/P_VAL/P_RCP), dispatches to
+*     the matching EXECUTE_* or DISPATCH_VALIDATION_ONLY form. P_RCP
+*     opens the maintenance of the De/Para Y0000CO_COGS_RCP (Company
+*     RCOMP per BUKRS/WERKS) and skips CHECK_PARAM_ADM.
 *  3. Each mode reuses the shared calculation engine (F01) and persistence
 *     layer (F02) as needed.
 *  4. CHECK_JOB_EXECUTION runs at the end to continue a chained background
@@ -69,6 +71,10 @@ INCLUDE y0000co_cogs_f02.
 
 INITIALIZATION.
 
+  " Text of the new radio button, set here so that no selection text
+  " has to be created by hand
+  %_p_rcp_%_app_%-text = 'Maintain De/Para RCOMP'.
+
 AT SELECTION-SCREEN.
 
 AT SELECTION-SCREEN OUTPUT.
@@ -80,7 +86,10 @@ AT SELECTION-SCREEN OUTPUT.
 *---------------------------------------------------------------------*
 START-OF-SELECTION.
 
-  PERFORM check_param_adm.
+  " The De/Para maintenance needs no period / BUKRS / WERKS
+  IF p_rcp = abap_false.
+    PERFORM check_param_adm.
+  ENDIF.
 
   CASE abap_true.
 
@@ -101,6 +110,9 @@ START-OF-SELECTION.
 
     WHEN p_val.
       PERFORM dispatch_validation_only.
+
+    WHEN p_rcp.
+      PERFORM execute_rcomp_maintenance.
 
 
   ENDCASE.

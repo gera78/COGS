@@ -216,6 +216,13 @@ DATA: gt_rcomp_map    TYPE HASHED TABLE OF ty_rcomp_map
                       WITH UNIQUE KEY bukrs,
       gv_rcomp_loaded TYPE abap_bool.
 
+* Maintenance of the De/Para in Y0000CO_COGS_ADMIN (P_RCP, forms in F02)
+TYPES: ty_rcp_tab TYPE STANDARD TABLE OF y0000co_cogs_rcp WITH DEFAULT KEY.
+
+DATA: gt_rcp_alv  TYPE ty_rcp_tab,  " lines shown / edited in the grid
+      gt_rcp_db   TYPE ty_rcp_tab,  " lines as last read / saved
+      gv_rcp_edit TYPE abap_bool.   " change mode (authorized + locked)
+
 DATA: gt_acdoca     TYPE STANDARD TABLE OF ty_acdoca,
       gt_acdoca_frl TYPE STANDARD TABLE OF ty_acdoca,
       gt_acdoca_del TYPE STANDARD TABLE OF ty_acdoca,

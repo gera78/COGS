@@ -19,9 +19,9 @@
 *  If a table activation returns RC 8 (database adjustment needed),
 *  finish it in SE14 ("Activate and adjust database", keep data).
 *
-*  NOT done here: the table maintenance generator of Y0000CO_COGS_RCP
-*  (SE11 > Utilities > Table Maintenance Generator) - needed to
-*  maintain the De/Para in SM30.
+*  The De/Para is maintained in Y0000CO_COGS_ADMIN (radio button
+*  "Maintain De/Para RCOMP"), so no table maintenance generator / SM30
+*  dialog is needed.
 *
 *  Selection texts:
 *    P_DEVC 'Package (new table)'  P_TRKORR 'Transport request'
@@ -154,7 +154,7 @@ FORM create_map_table.
     gv_error = abap_true.
   ELSE.
     WRITE: / 'TABL', gc_map_table, 'created and activated',
-           / '     -> generate the table maintenance (SE11) to use SM30'.
+           / '     -> maintain the entries in Y0000CO_COGS_ADMIN (Maintain De/Para RCOMP)'.
   ENDIF.
 
 ENDFORM.
