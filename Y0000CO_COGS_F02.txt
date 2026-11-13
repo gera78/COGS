@@ -2777,13 +2777,19 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& De/Para Y0000CO_COGS_RCP - maintenance (radio button P_RCP)
 *&---------------------------------------------------------------------*
-*& Editable ALV grid over the whole table (BUKRS, WERKS -> RCOMP):
-*& rows are added / changed / deleted with the grid's own buttons and
-*& written to the database with the Save button of the toolbar.
-*& A Save button is also added to the grid's own toolbar.
+*& Own screen: selection screen 9100 (Y0000CO_COGS_SCR_ADM) with an
+*& editable CL_GUI_ALV_GRID docked on it, over the whole table
+*& (BUKRS, WERKS -> RCOMP).
+*&  - Append / insert / delete / copy row: buttons of the grid toolbar.
+*&  - Change: type in the cell.
+*&  - Save: button "Save" of the grid toolbar, or Execute (F8).
+*&  - Back / Exit / Cancel with unsaved changes asks before leaving.
 *& Access is controlled by Y0000CO_COGS_ADMIN itself (no separate table
 *& authorization). While another user holds the lock the grid opens in
-*& display mode and the grid title says so.
+*& display mode and the screen says so.
+*& Called from Y0000CO_COGS_ADMIN: EXECUTE_RCOMP_MAINTENANCE (START-OF-
+*& SELECTION), RCOMP_PBO (AT SELECTION-SCREEN OUTPUT), RCOMP_PAI (AT
+*& SELECTION-SCREEN) and RCOMP_EXIT_COMMAND (ON EXIT-COMMAND).
 *&---------------------------------------------------------------------*
 CLASS lcl_rcp_events DEFINITION.
   PUBLIC SECTION.
@@ -2828,12 +2834,11 @@ FORM execute_rcomp_maintenance.
 
   CONSTANTS lc_table TYPE tabname VALUE 'Y0000CO_COGS_RCP'.
 
-  DATA: lt_fcat   TYPE lvc_t_fcat,
-        ls_fcat   TYPE lvc_s_fcat,
-        ls_layout TYPE lvc_s_layo,
-        lt_events TYPE slis_t_event,
-        lv_locked TYPE abap_bool,
-        lv_user   TYPE sy-msgv1.
+  DATA: lv_locked  TYPE abap_bool,
+        lv_user    TYPE sy-msgv1,
+        lv_changed TYPE abap_bool,
+        lv_ok      TYPE abap_bool,
+        lv_answer  TYPE c LENGTH 1.
 
   gv_rcp_edit = abap_true.
 
@@ -2859,6 +2864,125 @@ FORM execute_rcomp_maintenance.
    ORDER BY bukrs, werks.
 
   gt_rcp_db = gt_rcp_alv.
+
+  " Title and help line of screen 9100
+  rcp_tit = 'COGS - De/Para Company (RCOMP) per Company Code / Plant'.
+  IF gv_rcp_edit = abap_true.
+    rcp_txt = 'Use the grid buttons to add / delete rows. Save: button Save or F8.'.
+  ELSE.
+    rcp_txt = |DISPLAY ONLY - table locked by { lv_user }|.
+  ENDIF.
+
+  DO.
+
+    CALL SELECTION-SCREEN 9100.
+
+    " Execute (F8): already saved in RCOMP_PAI - show the screen again
+    IF sy-subrc = 0.
+      CONTINUE.
+    ENDIF.
+
+    " Back / Exit / Cancel: RCOMP_EXIT_COMMAND already brought what was
+    " typed into GT_RCP_ALV
+    PERFORM rcomp_has_changes CHANGING lv_changed.
+
+    IF gv_rcp_edit = abap_true AND lv_changed = abap_true.
+
+      CALL FUNCTION 'POPUP_TO_CONFIRM'
+        EXPORTING
+          titlebar              = 'De/Para RCOMP'
+          text_question         = 'There are unsaved changes. Save before leaving?'
+          text_button_1         = 'Yes'
+          text_button_2         = 'No'
+          default_button        = '1'
+          display_cancel_button = abap_true
+        IMPORTING
+          answer                = lv_answer
+        EXCEPTIONS
+          text_not_found        = 1
+          OTHERS                = 2.
+      IF sy-subrc <> 0.
+        lv_answer = '2'.
+      ENDIF.
+
+      CASE lv_answer.
+        WHEN '1'.                       " Yes: save and leave
+          PERFORM rcomp_validate CHANGING lv_ok.
+          IF lv_ok = abap_false.
+            CONTINUE.                   " error shown - back to the grid
+          ENDIF.
+          PERFORM rcomp_save.
+        WHEN 'A'.                       " Cancel: back to the grid
+          CONTINUE.
+      ENDCASE.
+
+    ENDIF.
+
+    EXIT.
+
+  ENDDO.
+
+  " Releases the controls (created again on the next call)
+  IF go_rcp_grid IS BOUND.
+    go_rcp_grid->free( ).
+  ENDIF.
+  IF go_rcp_dock IS BOUND.
+    go_rcp_dock->free( ).
+  ENDIF.
+  CLEAR: go_rcp_grid, go_rcp_dock.
+  cl_gui_cfw=>flush( ).
+
+  IF lv_locked = abap_true.
+    CALL FUNCTION 'DEQUEUE_E_TABLE'
+      EXPORTING
+        mode_rstable = 'E'
+        tabname      = lc_table.
+  ENDIF.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM rcomp_pbo - screen 9100: creates / refreshes the editable grid
+*&---------------------------------------------------------------------*
+FORM rcomp_pbo.
+
+  CONSTANTS lc_table TYPE tabname VALUE 'Y0000CO_COGS_RCP'.
+
+  DATA: lt_fcat   TYPE lvc_t_fcat,
+        ls_fcat   TYPE lvc_s_fcat,
+        ls_layout TYPE lvc_s_layo,
+        ls_stable TYPE lvc_s_stbl.
+
+  IF go_rcp_grid IS BOUND.
+    ls_stable-row = abap_true.
+    ls_stable-col = abap_true.
+    go_rcp_grid->refresh_table_display( is_stable = ls_stable ).
+    RETURN.
+  ENDIF.
+
+  " Grid docked on the selection screen (no dynpro to create by hand)
+  CREATE OBJECT go_rcp_dock
+    EXPORTING
+      repid                       = sy-repid
+      dynnr                       = sy-dynnr
+      side                        = cl_gui_docking_container=>dock_at_bottom
+      ratio                       = 85
+    EXCEPTIONS
+      cntl_error                  = 1
+      cntl_system_error           = 2
+      create_error                = 3
+      lifetime_error              = 4
+      lifetime_dynpro_dynpro_link = 5
+      OTHERS                      = 6.
+  IF sy-subrc <> 0.
+    MESSAGE s398(00) WITH 'Error creating the grid container' DISPLAY LIKE 'E'.
+    CLEAR go_rcp_dock.
+    RETURN.
+  ENDIF.
+
+  CREATE OBJECT go_rcp_grid
+    EXPORTING
+      i_parent = go_rcp_dock.
 
   " Field catalog from the table itself: texts, F4 and the ALPHA
   " conversion of RCOMP (108 -> 000108) come from the dictionary
@@ -2886,76 +3010,74 @@ FORM execute_rcomp_maintenance.
   ls_fcat-outputlen = 14.
   APPEND ls_fcat TO lt_fcat.
 
-  ls_layout-zebra = abap_true.
-  IF gv_rcp_edit = abap_true.
-    ls_layout-grid_title = 'COGS - De/Para Company (RCOMP) per Company Code / Plant'.
-  ELSE.
-    ls_layout-grid_title = |COGS - De/Para RCOMP - DISPLAY ONLY (locked by { lv_user })|.
-  ENDIF.
+  ls_layout-zebra    = abap_true.
+  ls_layout-sel_mode = 'A'.   " row selection, for Delete row
 
-  " CALLER_EXIT runs once, right after the grid is created
-  lt_events = VALUE #( ( name = 'CALLER_EXIT' form = 'RCOMP_CALLER_EXIT' ) ).
+  SET HANDLER lcl_rcp_events=>on_toolbar      FOR go_rcp_grid.
+  SET HANDLER lcl_rcp_events=>on_user_command FOR go_rcp_grid.
 
-  CALL FUNCTION 'REUSE_ALV_GRID_DISPLAY_LVC'
+  go_rcp_grid->set_table_for_first_display(
     EXPORTING
-      i_callback_program      = sy-repid
-      i_callback_user_command = 'RCOMP_USER_COMMAND'
-      is_layout_lvc           = ls_layout
-      it_fieldcat_lvc         = lt_fcat
-      it_events               = lt_events
-      i_save                  = space
-    TABLES
-      t_outtab                = gt_rcp_alv
-    EXCEPTIONS
-      program_error           = 1
-      OTHERS                  = 2.
-  IF sy-subrc <> 0.
-    MESSAGE s398(00) WITH 'Error displaying' lc_table DISPLAY LIKE 'E'.
-  ENDIF.
+      is_layout       = ls_layout
+    CHANGING
+      it_outtab       = gt_rcp_alv
+      it_fieldcatalog = lt_fcat ).
 
-  IF lv_locked = abap_true.
-    CALL FUNCTION 'DEQUEUE_E_TABLE'
-      EXPORTING
-        mode_rstable = 'E'
-        tabname      = lc_table.
+  go_rcp_grid->register_edit_event( cl_gui_alv_grid=>mc_evt_enter ).
+
+  IF gv_rcp_edit = abap_true.
+    go_rcp_grid->set_ready_for_input( 1 ).
+  ELSE.
+    go_rcp_grid->set_ready_for_input( 0 ).
   ENDIF.
 
 ENDFORM.
 
 *&---------------------------------------------------------------------*
-*& FORM rcomp_caller_exit - registers the grid events of the De/Para
+*& FORM rcomp_pai - screen 9100: Execute (F8) saves
 *&---------------------------------------------------------------------*
-*& Adds the Save button to the grid toolbar and makes ENTER transfer
-*& what was typed.
-*&---------------------------------------------------------------------*
-FORM rcomp_caller_exit USING ps_data TYPE slis_data_caller_exit.
+FORM rcomp_pai.
 
-  DATA: lo_grid TYPE REF TO cl_gui_alv_grid.
-
-  CALL FUNCTION 'GET_GLOBALS_FROM_SLVC_FULLSCR'
-    IMPORTING
-      e_grid = lo_grid.
-
-  CHECK lo_grid IS BOUND.
-
-  SET HANDLER lcl_rcp_events=>on_toolbar      FOR lo_grid.
-  SET HANDLER lcl_rcp_events=>on_user_command FOR lo_grid.
-
-  lo_grid->register_edit_event( cl_gui_alv_grid=>mc_evt_enter ).
-  lo_grid->set_ready_for_input( COND #( WHEN gv_rcp_edit = abap_true THEN 1 ELSE 0 ) ).
-  lo_grid->set_toolbar_interactive( ).
-
-ENDFORM.
-
-*&---------------------------------------------------------------------*
-*& FORM rcomp_user_command - standard Save button (application toolbar)
-*&---------------------------------------------------------------------*
-FORM rcomp_user_command USING r_ucomm     LIKE sy-ucomm
-                              rs_selfield TYPE slis_selfield.
-
-  CHECK r_ucomm = '&DATA_SAVE'.
+  CHECK sy-ucomm = 'ONLI'.
 
   PERFORM rcomp_save_from_grid.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM rcomp_exit_command - screen 9100: Back / Exit / Cancel
+*&---------------------------------------------------------------------*
+*& Only brings what was typed into GT_RCP_ALV; the question about
+*& unsaved changes is asked by EXECUTE_RCOMP_MAINTENANCE.
+*&---------------------------------------------------------------------*
+FORM rcomp_exit_command.
+
+  CHECK gv_rcp_edit = abap_true AND go_rcp_grid IS BOUND.
+
+  go_rcp_grid->check_changed_data( ).
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM rcomp_has_changes - GT_RCP_ALV differs from what is saved?
+*&---------------------------------------------------------------------*
+FORM rcomp_has_changes CHANGING pv_changed TYPE abap_bool.
+
+  DATA: lt_now TYPE ty_rcp_tab.
+
+  lt_now = gt_rcp_alv.
+
+  DELETE lt_now WHERE bukrs IS INITIAL
+                  AND werks IS INITIAL
+                  AND rcomp IS INITIAL.
+
+  LOOP AT lt_now ASSIGNING FIELD-SYMBOL(<fs_now>).
+    <fs_now>-mandt = sy-mandt.
+  ENDLOOP.
+
+  SORT lt_now BY bukrs werks.
+
+  pv_changed = xsdbool( lt_now <> gt_rcp_db ).
 
 ENDFORM.
 
@@ -2964,21 +3086,14 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 FORM rcomp_save_from_grid.
 
-  DATA: lo_grid   TYPE REF TO cl_gui_alv_grid,
-        ls_stable TYPE lvc_s_stbl,
+  DATA: ls_stable TYPE lvc_s_stbl,
         lv_valid  TYPE c LENGTH 1,
         lv_ok     TYPE abap_bool.
 
-  CHECK gv_rcp_edit = abap_true.
-
-  CALL FUNCTION 'GET_GLOBALS_FROM_SLVC_FULLSCR'
-    IMPORTING
-      e_grid = lo_grid.
-
-  CHECK lo_grid IS BOUND.
+  CHECK gv_rcp_edit = abap_true AND go_rcp_grid IS BOUND.
 
   " Brings what was typed in the grid into GT_RCP_ALV
-  lo_grid->check_changed_data( IMPORTING e_valid = lv_valid ).
+  go_rcp_grid->check_changed_data( IMPORTING e_valid = lv_valid ).
   CHECK lv_valid = abap_true.
 
   PERFORM rcomp_validate CHANGING lv_ok.
@@ -2989,7 +3104,7 @@ FORM rcomp_save_from_grid.
 
   ls_stable-row = abap_true.
   ls_stable-col = abap_true.
-  lo_grid->refresh_table_display( is_stable = ls_stable ).
+  go_rcp_grid->refresh_table_display( is_stable = ls_stable ).
 
 ENDFORM.
 

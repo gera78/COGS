@@ -35,23 +35,20 @@ Exemplo de De/Para:
 `T001`.
 
 ## Manutenção do De/Para (`Y0000CO_COGS_ADMIN`, radio `P_RCP`)
-- Abre um ALV editável com a tabela inteira (não usa período/BUKRS/WERKS da
-  tela de seleção).
-- Linhas são incluídas, alteradas e eliminadas pelos botões do próprio grid; o
-  botão **Save** na barra do grid (e o Gravar standard) grava na
-  `Y0000CO_COGS_RCP`.
+- Abre a tela 9100 (tela de seleção definida no `SCR_ADM`) com um
+  `CL_GUI_ALV_GRID` editável acoplado, mostrando a tabela inteira (não usa
+  período/BUKRS/WERKS da tela de seleção).
+- Incluir / eliminar / copiar linha: botões da barra do próprio grid. Alterar:
+  digitar na célula. Gravar: botão **Save** da barra do grid ou Executar (F8).
+- Voltar / Sair / Cancelar com alterações não gravadas pergunta antes de sair.
 - Validações ao gravar: os três campos obrigatórios; `BUKRS` existe na `T001`;
   `WERKS` existe na `T001W` e pertence ao `BUKRS` (`T001K`); `RCOMP` existe na
   `T880`; `BUKRS` + `WERKS` sem repetição.
 - Acesso controlado pelo próprio `Y0000CO_COGS_ADMIN` (sem verificação de
   autorização de tabela). Com a tabela bloqueada por outro usuário, abre só
-  para exibição e o título do grid informa quem está com o bloqueio.
-- Não usa dynpro, status GUI nem texto de seleção criados à mão: tela é
-  `REUSE_ALV_GRID_DISPLAY_LVC` com o status standard e o texto do radio é
-  atribuído no `INITIALIZATION`.
-
-Linhas lidas de volta da `Y0000CO_COGS` (períodos já salvos) mantêm o `RCOMP`
-gravado; só linhas com o campo vazio são preenchidas.
+  para exibição e a tela informa quem está com o bloqueio.
+- Nada criado à mão: sem dynpro, status GUI ou texto de seleção (o texto do
+  radio é atribuído no `INITIALIZATION`).
 
 ## Implantação
 1. Criar/ativar os objetos DDIC: rodar `Y0000CO_COGS_RCOMP_DDIC` em DEV

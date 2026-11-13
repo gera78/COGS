@@ -77,7 +77,23 @@ INITIALIZATION.
 
 AT SELECTION-SCREEN.
 
+  " Screen 9100 = maintenance of the De/Para (P_RCP): F8 saves
+  IF sy-dynnr = '9100'.
+    PERFORM rcomp_pai.
+  ENDIF.
+
+AT SELECTION-SCREEN ON EXIT-COMMAND.
+
+  IF sy-dynnr = '9100'.
+    PERFORM rcomp_exit_command.
+  ENDIF.
+
 AT SELECTION-SCREEN OUTPUT.
+
+  " Screen 9100: creates the editable grid of the De/Para
+  IF sy-dynnr = '9100'.
+    PERFORM rcomp_pbo.
+  ENDIF.
 
   INCLUDE y0000co_cogs_sso_adm.
 

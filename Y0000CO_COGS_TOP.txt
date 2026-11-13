@@ -221,7 +221,9 @@ TYPES: ty_rcp_tab TYPE STANDARD TABLE OF y0000co_cogs_rcp WITH DEFAULT KEY.
 
 DATA: gt_rcp_alv  TYPE ty_rcp_tab,  " lines shown / edited in the grid
       gt_rcp_db   TYPE ty_rcp_tab,  " lines as last read / saved
-      gv_rcp_edit TYPE abap_bool.   " change mode (authorized + locked)
+      gv_rcp_edit TYPE abap_bool,   " change mode (table locked by us)
+      go_rcp_dock TYPE REF TO cl_gui_docking_container,
+      go_rcp_grid TYPE REF TO cl_gui_alv_grid.
 
 DATA: gt_acdoca     TYPE STANDARD TABLE OF ty_acdoca,
       gt_acdoca_frl TYPE STANDARD TABLE OF ty_acdoca,

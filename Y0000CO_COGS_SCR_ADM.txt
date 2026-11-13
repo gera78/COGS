@@ -113,3 +113,13 @@ PARAMETERS:
 *  p_valchk TYPE char1 NO-DISPLAY,
 *  p_prcdif TYPE p DECIMALS 2 NO-DISPLAY,
 *  p_valtol TYPE p DECIMALS 2 NO-DISPLAY.
+
+*---------------------------------------------------------------------*
+* Screen 9100 - maintenance of the De/Para Y0000CO_COGS_RCP (P_RCP)
+*---------------------------------------------------------------------*
+* Only a title and a help line; the editable grid is docked on it by
+* RCOMP_PBO (Y0000CO_COGS_F02). RCP_TIT / RCP_TXT are filled by
+* EXECUTE_RCOMP_MAINTENANCE.
+SELECTION-SCREEN BEGIN OF SCREEN 9100 TITLE rcp_tit.
+  SELECTION-SCREEN COMMENT /1(79) rcp_txt.
+SELECTION-SCREEN END OF SCREEN 9100.
