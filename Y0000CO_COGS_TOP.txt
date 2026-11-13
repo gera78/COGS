@@ -109,7 +109,7 @@ TYPES: BEGIN OF ty_out,
          mlcateg       TYPE acdoca-mlcateg,
          inv_mov_categ TYPE acdoca-inv_mov_categ,
 
-*--- valores transformados
+*--- transformed values
 
          rhcur         TYPE acdoca-rhcur,
          rwcur         TYPE acdoca-rwcur, " Transaction Currency
@@ -178,7 +178,7 @@ TYPES: BEGIN OF ty_out,
          bwart         TYPE mseg-bwart,
          bwtext        TYPE t156ht-btext,
 
-         rcomp         TYPE t001-rcomp, " Company (De/Para Y0000CO_COGS_RCP or T001)
+         rcomp         TYPE t001-rcomp, " Company (Mapping table Y0000CO_COGS_RCP or T001)
 
 
 
@@ -197,7 +197,7 @@ TYPES: BEGIN OF ty_bp,
 *---------------------------------------------------------------------*
 * RCOMP - Company (T001-RCOMP) saved on every Y0000CO_COGS line
 *---------------------------------------------------------------------*
-* The De/Para table Y0000CO_COGS_RCP (BUKRS + WERKS -> RCOMP) has
+* The mapping table Y0000CO_COGS_RCP (BUKRS + WERKS -> RCOMP) has
 * priority; without an entry there the original T001-RCOMP of the
 * company code is used. Both are cached by GET_RCOMP (F01).
 TYPES: BEGIN OF ty_rcomp_map,
@@ -216,7 +216,7 @@ DATA: gt_rcomp_map    TYPE HASHED TABLE OF ty_rcomp_map
                       WITH UNIQUE KEY bukrs,
       gv_rcomp_loaded TYPE abap_bool.
 
-* Maintenance of the De/Para in Y0000CO_COGS_ADMIN (P_RCP, forms in F02)
+* Maintenance of the mapping in Y0000CO_COGS_ADMIN (P_RCP, forms in F02)
 TYPES: ty_rcp_tab TYPE STANDARD TABLE OF y0000co_cogs_rcp WITH DEFAULT KEY.
 
 DATA: gt_rcp_alv  TYPE ty_rcp_tab,  " lines shown / edited in the grid

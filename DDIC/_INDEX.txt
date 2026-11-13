@@ -113,5 +113,5 @@ TABL Y0000CO_COGS_CUR               COGS - First Currency cache
 TABL Y0000CO_COGS_DBG               COGS - Debug
 TABL Y0000CO_COGS_FAM               COGS - VAS relation
 TABL Y0000CO_COGS_PER               COGS - Period
-TABL Y0000CO_COGS_RCP               COGS - De/Para Company (RCOMP) per Plant
+TABL Y0000CO_COGS_RCP               COGS - Company (RCOMP) Mapping per Plant
 TABL Y0000CO_COGS_WLI               COGS - Operational execution task list

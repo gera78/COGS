@@ -235,19 +235,19 @@ FORM build_field_catalog.
 
 
   gs_fcat-fieldname   = 'LBKUM'.
-  gs_fcat-coltext     = 'Opening Stock'. "'Saldo Inicial - LBKUM'.
-  gs_fcat-decimals_o  = 0.   " <-- remove casas decimais
+  gs_fcat-coltext     = 'Opening Stock'. "'Opening Balance - LBKUM'.
+  gs_fcat-decimals_o  = 0.   " <-- no decimal places
   APPEND gs_fcat TO gt_fcat.
 
   gs_fcat-fieldname   = 'MSL'.
   gs_fcat-coltext     = 'Change in Qty'.
-  gs_fcat-decimals_o  = 0.   " <-- remove casas decimais
+  gs_fcat-decimals_o  = 0.   " <-- no decimal places
   APPEND gs_fcat TO gt_fcat.
 
 
   gs_fcat-fieldname   = 'TOT_QTTY'.
   gs_fcat-coltext     = 'Total Stock'.
-  gs_fcat-decimals_o  = 0.   " <-- remove casas decimais
+  gs_fcat-decimals_o  = 0.   " <-- no decimal places
   APPEND gs_fcat TO gt_fcat.
 
   add_fcat: 'AC_TOT'   'Total Stock Val'.
@@ -330,13 +330,13 @@ FORM build_field_catalog.
 
   gs_fcat-fieldname   = 'WRX_IC'.
   gs_fcat-coltext     = 'GR Invoice Curr'.
-  gs_fcat-decimals_o  = 2.   " <-- define casas decimais
+  gs_fcat-decimals_o  = 2.   " <-- sets the decimal places
   APPEND gs_fcat TO gt_fcat.
 
 
   gs_fcat-fieldname   = 'ICP'.
   gs_fcat-coltext     = 'ICP Doc Curr'.
-  gs_fcat-decimals_o  = 4.   " <-- remove casas decimais
+  gs_fcat-decimals_o  = 4.   " <-- sets the decimal places
   APPEND gs_fcat TO gt_fcat.
 
 
@@ -344,13 +344,13 @@ FORM build_field_catalog.
 
   gs_fcat-fieldname   = 'FX'.
   gs_fcat-coltext     = 'FX'.
-  gs_fcat-decimals_o  = 4.   " <-- remove casas decimais
+  gs_fcat-decimals_o  = 4.   " <-- sets the decimal places
   APPEND gs_fcat TO gt_fcat.
 
 *  add_fcat: 'AC_WRX_IC' 'GR Inv Curr Acc'.
   gs_fcat-fieldname   = 'AC_WRX_IC'.
   gs_fcat-coltext     = 'GR Inv Curr Acc'.
-  gs_fcat-decimals_o  = 2.   " <-- define casas decimais
+  gs_fcat-decimals_o  = 2.   " <-- sets the decimal places
   APPEND gs_fcat TO gt_fcat.
 
 
@@ -369,13 +369,13 @@ FORM build_field_catalog.
   add_fcat: 'UNIT_SER' 'VAS per unit'.
   add_fcat: 'UNIT_SUM' 'Landed Cost per unit'.
 
-  gs_fcat-decimals_o = 0.   " <-- remove casas decimais
+  gs_fcat-decimals_o = 0.   " <-- no decimal places
 
 
 *  add_fcat: 'AC_WRX'   'Acum GR'.
   gs_fcat-fieldname   = 'AC_WRX'.
   gs_fcat-coltext     = 'Acum GR'.
-  gs_fcat-decimals_o  = 2.   " <-- define casas decimais
+  gs_fcat-decimals_o  = 2.   " <-- sets the decimal places
   APPEND gs_fcat TO gt_fcat.
 
   add_fcat: 'AC_FR1'   'Acum FR1'.
@@ -476,7 +476,7 @@ FORM save_local.
     lv_fullpath TYPE string,
     lt_bin      TYPE solix_tab.
 
-  " Converte XSTRING → BIN
+  " Converts XSTRING -> BIN
   CALL FUNCTION 'SCMS_XSTRING_TO_BINARY'
     EXPORTING
       buffer     = gv_xstring
@@ -549,7 +549,7 @@ FORM save_server.
   TRANSFER gv_xstring TO lv_fullpath.
   CLOSE DATASET lv_fullpath.
 
-  "5. Mensagem de sucesso (vai para o job log)
+  "5. Success message (goes to the job log)
   MESSAGE |File successfully generated: { lv_fullpath }| TYPE 'S'.
 
 ENDFORM.

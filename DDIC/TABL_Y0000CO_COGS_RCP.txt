@@ -1,4 +1,4 @@
-TABL Y0000CO_COGS_RCP - COGS - De/Para Company (RCOMP) per Plant
+TABL Y0000CO_COGS_RCP - COGS - Company (RCOMP) Mapping per Plant
 Table class      : TRANSP
 Delivery class   : A
 Client dependent : X

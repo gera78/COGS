@@ -8,7 +8,7 @@
 *----------------------------------------------------------------------*
 *  Run in the DEVELOPMENT system only.
 *
-*   1. Creates the De/Para table Y0000CO_COGS_RCP
+*   1. Creates the mapping table Y0000CO_COGS_RCP
 *      (MANDT, BUKRS, WERKS -> RCOMP).
 *   2. Appends the field RCOMP (data element RCOMP_D, as T001-RCOMP) at
 *      the end of Y0000CO_COGS and Y0000CO_COGS_DEL.
@@ -19,8 +19,8 @@
 *  If a table activation returns RC 8 (database adjustment needed),
 *  finish it in SE14 ("Activate and adjust database", keep data).
 *
-*  The De/Para is maintained in Y0000CO_COGS_ADMIN (radio button
-*  "Maintain De/Para RCOMP"), so no table maintenance generator / SM30
+*  The mapping is maintained in Y0000CO_COGS_ADMIN (radio button
+*  "Maintain RCOMP Mapping"), so no table maintenance generator / SM30
 *  dialog is needed.
 *
 *  Selection texts:
@@ -72,7 +72,7 @@ START-OF-SELECTION.
   ENDIF.
 
 *&---------------------------------------------------------------------*
-*& FORM create_map_table - De/Para Y0000CO_COGS_RCP
+*& FORM create_map_table - Mapping table Y0000CO_COGS_RCP
 *&---------------------------------------------------------------------*
 FORM create_map_table.
 
@@ -101,7 +101,7 @@ FORM create_map_table.
   ls_dd02v-contflag   = 'A'.          " same delivery class as the other COGS tables
   ls_dd02v-mainflag   = abap_true.    " display/maintenance allowed (SM30)
   ls_dd02v-exclass    = '1'.          " cannot be enhanced
-  ls_dd02v-ddtext     = 'COGS - De/Para Company (RCOMP) per Plant'.
+  ls_dd02v-ddtext     = 'COGS - Company (RCOMP) Mapping per Plant'.
 
   ls_dd09l-tabname    = gc_map_table.
   ls_dd09l-tabkat     = '0'.
@@ -154,7 +154,7 @@ FORM create_map_table.
     gv_error = abap_true.
   ELSE.
     WRITE: / 'TABL', gc_map_table, 'created and activated',
-           / '     -> maintain the entries in Y0000CO_COGS_ADMIN (Maintain De/Para RCOMP)'.
+           / '     -> maintain the entries in Y0000CO_COGS_ADMIN (Maintain RCOMP Mapping)'.
   ENDIF.
 
 ENDFORM.

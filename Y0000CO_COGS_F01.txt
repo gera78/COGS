@@ -43,7 +43,7 @@
 *  5. FILL_OUT_ITEM / _PERIOD / _ACUM assemble GT_OUT at the three levels
 *     of granularity.
 *  6. GET_RCOMP (called by GET_AUX_DATA) fills the Company (RCOMP) of
-*     every line: De/Para Y0000CO_COGS_RCP by BUKRS/WERKS, else T001.
+*     every line: Mapping table Y0000CO_COGS_RCP by BUKRS/WERKS, else T001.
 *
 *  Important technical notes from development:
 *  - Only reads ACDOCA where RLDNR = '0L' (leading ledger).
@@ -587,7 +587,7 @@ FORM calc.
       lv_total = gv_vl_gr + gv_vl_fr1 + gv_vl_fr3 + gv_vl_bsx + gv_vl_ser.
       lv_dif   = gv_vl_hsl - lv_total.
 
-      IF lv_dif <> 0 .  "18.08  VAS sem filhos
+      IF lv_dif <> 0 .  "18.08  VAS without children
         gv_vl_gr    = gv_vl_hsl - gv_vl_ser   - gv_vl_fr1   - gv_vl_fr3   - gv_vl_bsx   .
 
 
@@ -620,7 +620,7 @@ FORM calc.
 
     ENDIF.
 
-  ELSE. " Sugere que precisamos calcular os valores para as colunas GR, FR1, FR3, BSV e SER
+  ELSE. " Means the values of the columns GR, FR1, FR3, BSV and SER have to be calculated
 
     PERFORM calc_percent_new.
 
@@ -639,7 +639,7 @@ FORM calc.
 
 
 
-*  Acumula Valores basicos
+*  Accumulates the basic values
   gv_per_gr     = gv_per_gr     + gv_vl_gr    .
   gv_acum_gr    = gv_acum_gr    + gv_vl_gr    .
 
@@ -687,11 +687,11 @@ FORM calc.
     gv_vl_pu_ser = gs_out_item-pu_ser.
   ENDIF.
 
-* Ajusta saldo de estoque e saldo de valores
+* Adjusts the stock balance and the value balance
   gv_qt_per     = gv_qt_per     + gv_qt_msl.
   gv_qt_acum    = gv_qt_acum    + gv_qt_msl.
 
-* Calcula os valores
+* Calculates the values
   IF gv_qt_acum IS NOT INITIAL.
     gv_vl_un_icp = gv_acum_gr_ic / gv_qt_acum .
   ENDIF.
@@ -1516,7 +1516,7 @@ FORM fill_out_item.
   PERFORM log_debug_point USING 'fill_out_item: ac_tot/pu_tot gravados'.
 
   gs_out_item-price         = gv_vl_price.
-  gs_out_item-pu_tot        = gv_vl_price_per . " TODO arrumar
+  gs_out_item-pu_tot        = gv_vl_price_per . " TODO fix
   gs_out_item-rkcur         = gv_1stcur.
 
   gs_out_item-awref         = gv_awref.
@@ -1711,7 +1711,7 @@ FORM fill_out_period.
   gs_out_per-ac_tot      = gv_acum_tot.
 
   gs_out_per-price       = gv_vl_price.
-  gs_out_per-pu_tot      = gv_vl_price_per . " TODO arrumar
+  gs_out_per-pu_tot      = gv_vl_price_per . " TODO fix
 
   IF gv_avg IS INITIAL.
 
@@ -1780,7 +1780,7 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& FORM get_rcomp - Company (RCOMP) of every GT_OUT line
 *&---------------------------------------------------------------------*
-*& 1. De/Para Y0000CO_COGS_RCP by BUKRS + WERKS.
+*& 1. Mapping table Y0000CO_COGS_RCP by BUKRS + WERKS.
 *& 2. Not found there (or RCOMP empty): original T001-RCOMP of BUKRS.
 *& Lines that already carry a RCOMP (read back from Y0000CO_COGS) are
 *& kept as saved.
@@ -1803,7 +1803,7 @@ FORM get_rcomp.
 
   LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_out>) WHERE rcomp IS INITIAL.
 
-    " 1. De/Para (company code + plant)
+    " 1. Mapping (company code + plant)
     READ TABLE gt_rcomp_map ASSIGNING FIELD-SYMBOL(<fs_map>)
          WITH TABLE KEY bukrs = <fs_out>-bukrs
                         werks = <fs_out>-werks.
@@ -1860,7 +1860,7 @@ FORM get_aux_data.
 
   lt_bp_hash = gt_bp.
 
-* Company (RCOMP): De/Para Y0000CO_COGS_RCP, else T001
+* Company (RCOMP): Mapping table Y0000CO_COGS_RCP, else T001
   PERFORM get_rcomp.
 
   DATA lt_bseg TYPE STANDARD TABLE OF ty_bseg_light.
@@ -1934,7 +1934,7 @@ FORM get_aux_data.
 
 *  ***************** MSEG
 
-  " --- tipos chave mseg (agora incluindo MJahr)
+  " --- MSEG key types (now including MJAHR)
   TYPES: BEGIN OF ty_mseg_key,
            mblnr TYPE mseg-mblnr,
            mjahr TYPE mseg-mjahr,
@@ -2594,7 +2594,7 @@ FORM get_bp.
     " Prioritization rule
     "------------------------
 
-    " Case 1 → priority: does not start with 'V'
+    " Case 1 -> priority: does not start with 'V'
     IF ( <fs_bp>-lifnr IS NOT INITIAL AND <fs_bp>-lifnr+0(1) <> 'V' )
     OR ( <fs_bp>-kunnr IS NOT INITIAL AND <fs_bp>-kunnr+0(1) <> 'V' ).
 
@@ -2602,7 +2602,7 @@ FORM get_bp.
       CONTINUE.   "this is already the best possible (no need to look further)
     ENDIF.
 
-    " Case 2 → fallback: starts with 'V', only use if we haven't found a better one
+    " Case 2 -> fallback: starts with 'V', only use if we haven't found a better one
     IF ls_bp_best IS INITIAL.
       ls_bp_best = <fs_bp>.
     ENDIF.
@@ -3109,7 +3109,7 @@ FORM get_data_avg.
 
   CLEAR: gt_acdoca[], gt_vas_rel[].
 
-  " ---- Parte 1: primeira WE de cada material (V, X, I, L juntos) ----
+  " ---- Part 1: first WE of each material (V, X, I, L together) ----
 
   TYPES: BEGIN OF ty_first_we_key,
            rbukrs    TYPE acdoca-rbukrs,
@@ -3496,7 +3496,7 @@ FORM get_data_ref.
   CLEAR gt_result[].
 
 * -----------------------------------------------------------------------
-* Tipos auxiliares
+* Auxiliary types
 * -----------------------------------------------------------------------
 
   TYPES:
@@ -3529,7 +3529,7 @@ FORM get_data_ref.
 
 
 * -----------------------------------------------------------------------
-* Tabelas auxiliares
+* Auxiliary tables
 * -----------------------------------------------------------------------
 
   DATA:
@@ -4076,7 +4076,7 @@ ENDFORM.
 FORM get_first_curr.
 
   "--------------------------------------------------
-  " Tipos
+  " Types
   "--------------------------------------------------
   TYPES: BEGIN OF ty_acdoca_key,
            werks TYPE acdoca-werks,
@@ -4086,7 +4086,7 @@ FORM get_first_curr.
 
 
   "--------------------------------------------------
-  " Dados
+  " Data
   "--------------------------------------------------
   DATA: gt_acdoca_filt TYPE STANDARD TABLE OF ty_acdoca,
         gt_acdoca_hash TYPE HASHED TABLE OF ty_acdoca_key
@@ -4282,7 +4282,7 @@ FORM get_rateio.
 
   IF gt_acdoca[] IS NOT INITIAL.
 
-*   Inicio 26.08
+*   Begin 26.08
 
     DATA(gt_acdoca_aux) = gt_acdoca[].
 
@@ -4338,7 +4338,7 @@ FORM get_rateio.
       gt_acdoca = lt_rateio.
     ENDIF.
 
-* fim 26.08
+* End 26.08
 
 
 * Set rateio mode
@@ -4363,7 +4363,7 @@ FORM get_rateio.
     gv_avg = ''.
   ENDIF.
 
-* Ini 26.08
+* Begin 26.08
   CLEAR : gt_acdoca , gt_acdoca[].
 
   gt_acdoca[] = gt_acdoca_aux[].
@@ -4379,10 +4379,10 @@ FORM get_rateio.
 
   LOOP AT gt_acdoca ASSIGNING <fs_line>.
 
-    " Chave do documento
+    " Document key
     CONCATENATE <fs_line>-rbukrs <fs_line>-belnr <fs_line>-gjahr INTO lv_key.
 
-    " Mudou o documento → zera o pai
+    " Document changed -> clears the parent
     IF lv_key <> lv_prev_key.
       CLEAR lv_matnr_pai.
       lv_prev_key = lv_key.
@@ -4412,7 +4412,7 @@ FORM get_rateio.
 
   ENDLOOP.
 
-* Fim 26.08
+* End 26.08
 
   PERFORM get_rateio_vas.
 
@@ -4479,7 +4479,7 @@ FORM get_rateio_vas.
     READ TABLE gt_avg ASSIGNING FIELD-SYMBOL(<fs_avg>)
          WITH KEY bukrs = <fs_rel>-bukrs
                   werks = <fs_rel>-werks
-                  matnr = <fs_rel>-matnr_filho. " matnr filho
+                  matnr = <fs_rel>-matnr_filho. " child material
 
     IF sy-subrc = 0.
       " assuming gt_avg has fields vl_per_gr, vl_per_fr1, vl_per_fr3, vl_per_bsx, vl_per_ser

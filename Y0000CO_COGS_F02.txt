@@ -523,7 +523,7 @@ FORM build_family_reference.
   MODIFY y0000co_cogs_fam FROM TABLE lt_new_fam.
   COMMIT WORK.
 
-  WRITE: / 'Y0000CO_COGS_FAM:', lines( lt_new_fam ), 'relação(ões) construída(s) (via gt_acdoca em memória).'.
+  WRITE: / 'Y0000CO_COGS_FAM:', lines( lt_new_fam ), 'relation(s) built (via gt_acdoca in memory).'.
 
 ENDFORM.
 
@@ -635,9 +635,9 @@ FORM check_param_adm.
 
   gv_ref = p_ref.
 
-  " Espelha o parametro de tela (existente somente no ADMIN) na variavel
-  " global GV_USER_MODE, usada por forms comuns em Y0000CO_COGS_F01
-  " (ex.: APPLY_CARRYFORWARD, PROCESS_PENDING_PERIODS).
+  " Mirrors the screen parameter (it exists only in ADMIN) into the
+  " global variable GV_USER_MODE, used by the common forms of
+  " Y0000CO_COGS_F01 (e.g. APPLY_CARRYFORWARD, PROCESS_PENDING_PERIODS).
   gv_user_mode = p_usermd.
 
 
@@ -720,7 +720,7 @@ FORM close_period_if_complete
 
   IF lv_total_count = 0.
 
-    " Nenhum registro foi gravado na worklist para este RUN_ID,
+    " No record was written to the worklist for this RUN_ID,
     " even though plants with ACDOCA data exist (already confirmed
     " earlier, in process_save_candidate, via lt_plants). Does not mark
     " as completed - registers the RUN as an error, so as not to mask
@@ -2775,7 +2775,7 @@ FORM validate_sequence_local
 ENDFORM.
 
 *&---------------------------------------------------------------------*
-*& De/Para Y0000CO_COGS_RCP - maintenance (radio button P_RCP)
+*& Mapping table Y0000CO_COGS_RCP - maintenance (radio button P_RCP)
 *&---------------------------------------------------------------------*
 *& Own screen: selection screen 9100 (Y0000CO_COGS_SCR_ADM) with an
 *& editable CL_GUI_ALV_GRID docked on it, over the whole table
@@ -2816,7 +2816,7 @@ CLASS lcl_rcp_events IMPLEMENTATION.
     ls_button-function  = 'RCP_SAVE'.
     ls_button-icon      = icon_system_save.
     ls_button-text      = 'Save'.
-    ls_button-quickinfo = 'Save De/Para'.
+    ls_button-quickinfo = 'Save mapping'.
     APPEND ls_button TO e_object->mt_toolbar.
 
   ENDMETHOD.
@@ -2866,7 +2866,7 @@ FORM execute_rcomp_maintenance.
   gt_rcp_db = gt_rcp_alv.
 
   " Title and help line of screen 9100
-  rcp_tit = 'COGS - De/Para Company (RCOMP) per Company Code / Plant'.
+  rcp_tit = 'COGS - Company (RCOMP) Mapping per Company Code / Plant'.
   IF gv_rcp_edit = abap_true.
     rcp_txt = 'Use the grid buttons to add / delete rows. Save: button Save or F8.'.
   ELSE.
@@ -2890,7 +2890,7 @@ FORM execute_rcomp_maintenance.
 
       CALL FUNCTION 'POPUP_TO_CONFIRM'
         EXPORTING
-          titlebar              = 'De/Para RCOMP'
+          titlebar              = 'RCOMP Mapping'
           text_question         = 'There are unsaved changes. Save before leaving?'
           text_button_1         = 'Yes'
           text_button_2         = 'No'
@@ -3251,10 +3251,10 @@ FORM rcomp_save.
 
   gt_rcp_db = gt_rcp_alv.
 
-  " GET_RCOMP reads the De/Para again
+  " GET_RCOMP reads the mapping again
   CLEAR: gt_rcomp_map[], gv_rcomp_loaded.
 
   lv_lines = |{ lines( gt_rcp_alv ) }|.
-  MESSAGE s398(00) WITH 'De/Para saved -' lv_lines 'entries in Y0000CO_COGS_RCP'.
+  MESSAGE s398(00) WITH 'Mapping saved -' lv_lines 'entries in Y0000CO_COGS_RCP'.
 
 ENDFORM.
