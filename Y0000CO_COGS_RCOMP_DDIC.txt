@@ -10,11 +10,14 @@
 *
 *   1. Creates the mapping table Y0000CO_COGS_RCP
 *      (MANDT, BUKRS, WERKS -> RCOMP).
-*   2. Appends the field RCOMP (data element RCOMP_D, as T001-RCOMP) at
-*      the end of Y0000CO_COGS and Y0000CO_COGS_DEL.
+*   2. Adds the field RCOMP (data element RCOMP_D, as T001-RCOMP) to
+*      Y0000CO_COGS right after MATNR (first field after the key) and
+*      to the end of Y0000CO_COGS_DEL. If Y0000CO_COGS already has the
+*      field in another position, it is moved to after MATNR.
 *   3. Activates everything, objects recorded in P_TRKORR.
 *
-*  Safe to run more than once: an existing table / field is skipped.
+*  Safe to run more than once: an existing table / field in the right
+*  position is skipped.
 *  P_TEST = 'X' only lists what would be done.
 *  If a table activation returns RC 8 (database adjustment needed),
 *  finish it in SE14 ("Activate and adjust database", keep data).
@@ -61,8 +64,8 @@ START-OF-SELECTION.
 
   PERFORM create_map_table.
 
-  PERFORM extend_table USING 'Y0000CO_COGS'.
-  PERFORM extend_table USING 'Y0000CO_COGS_DEL'.
+  PERFORM extend_table USING 'Y0000CO_COGS'     'MATNR'.
+  PERFORM extend_table USING 'Y0000CO_COGS_DEL' ''.
 
   ULINE.
   IF gv_error = abap_true.
@@ -193,9 +196,12 @@ FORM add_field USING    pv_table    TYPE csequence
 ENDFORM.
 
 *&---------------------------------------------------------------------*
-*& FORM extend_table - appends RCOMP at the end and activates
+*& FORM extend_table - adds (or moves) RCOMP and activates
 *&---------------------------------------------------------------------*
-FORM extend_table USING pv_table TYPE csequence.
+*& PV_AFTER = field after which RCOMP has to be; empty = end of table.
+*&---------------------------------------------------------------------*
+FORM extend_table USING pv_table TYPE csequence
+                        pv_after TYPE csequence.
 
   DATA: lv_tabname TYPE tabname,
         ls_dd02v   TYPE dd02v,
@@ -206,7 +212,9 @@ FORM extend_table USING pv_table TYPE csequence.
         lt_dd35v   TYPE STANDARD TABLE OF dd35v,
         lt_dd36m   TYPE STANDARD TABLE OF dd36m,
         ls_new     TYPE dd03p,
-        lv_pos     TYPE i,
+        lv_idx     TYPE i,
+        lv_after   TYPE i,
+        lv_action  TYPE string,
         lv_rc      TYPE sy-subrc.
 
   lv_tabname = pv_table.
@@ -234,37 +242,79 @@ FORM extend_table USING pv_table TYPE csequence.
     RETURN.
   ENDIF.
 
-  IF line_exists( lt_dd03p[ fieldname = gc_fieldname ] ).
-    WRITE: / 'TABL', lv_tabname, gc_fieldname, 'already exists - skipped'.
-    RETURN.
+  SORT lt_dd03p BY position.
+
+  " Where the field is today (0 = not in the table yet)
+  READ TABLE lt_dd03p INTO ls_new WITH KEY fieldname = gc_fieldname.
+  IF sy-subrc = 0.
+    lv_idx = sy-tabix.
   ENDIF.
 
-  LOOP AT lt_dd03p INTO DATA(ls_old).
-    IF ls_old-position > lv_pos.
-      lv_pos = ls_old-position.
+  " Where it has to be: right after PV_AFTER, or at the end
+  IF pv_after IS NOT INITIAL.
+    READ TABLE lt_dd03p TRANSPORTING NO FIELDS WITH KEY fieldname = pv_after.
+    IF sy-subrc <> 0.
+      WRITE: / 'TABL', lv_tabname, 'field', pv_after, 'not found in the table'.
+      gv_error = abap_true.
+      RETURN.
     ENDIF.
+    lv_after = sy-tabix.
+  ENDIF.
+
+  IF lv_idx > 0.
+
+    IF pv_after IS INITIAL OR lv_idx = lv_after + 1.
+      WRITE: / 'TABL', lv_tabname, gc_fieldname, 'already exists - skipped'.
+      RETURN.
+    ENDIF.
+
+    " Exists in another position: taken out here, put back below
+    DELETE lt_dd03p INDEX lv_idx.
+    IF lv_idx < lv_after.
+      lv_after = lv_after - 1.
+    ENDIF.
+    lv_action = |moved to after { pv_after }|.
+
+  ELSE.
+
+    CLEAR ls_new.
+    ls_new-tabname    = lv_tabname.
+    ls_new-fieldname  = gc_fieldname.
+    ls_new-ddlanguage = sy-langu.
+    ls_new-rollname   = gc_rollname.
+    ls_new-comptype   = 'E'.
+
+    SELECT SINGLE datatype, leng, decimals FROM dd04l
+      WHERE rollname = @gc_rollname AND as4local = 'A'
+      INTO (@ls_new-datatype, @ls_new-leng, @ls_new-decimals).
+    IF sy-subrc <> 0.
+      WRITE: / 'TABL', lv_tabname, gc_fieldname, 'data element', gc_rollname, 'not active'.
+      gv_error = abap_true.
+      RETURN.
+    ENDIF.
+
+    IF pv_after IS INITIAL.
+      lv_action = `added at the end`.
+    ELSE.
+      lv_action = |added after { pv_after }|.
+    ENDIF.
+
+  ENDIF.
+
+  IF pv_after IS INITIAL.
+    APPEND ls_new TO lt_dd03p.
+  ELSE.
+    lv_after = lv_after + 1.
+    INSERT ls_new INTO lt_dd03p INDEX lv_after.
+  ENDIF.
+
+  " Positions follow the new order
+  LOOP AT lt_dd03p ASSIGNING FIELD-SYMBOL(<fs_dd03p>).
+    <fs_dd03p>-position = sy-tabix.
   ENDLOOP.
 
-  ls_new-tabname    = lv_tabname.
-  ls_new-fieldname  = gc_fieldname.
-  ls_new-ddlanguage = sy-langu.
-  ls_new-position   = lv_pos + 1.
-  ls_new-rollname   = gc_rollname.
-  ls_new-comptype   = 'E'.
-
-  SELECT SINGLE datatype, leng, decimals FROM dd04l
-    WHERE rollname = @gc_rollname AND as4local = 'A'
-    INTO (@ls_new-datatype, @ls_new-leng, @ls_new-decimals).
-  IF sy-subrc <> 0.
-    WRITE: / 'TABL', lv_tabname, gc_fieldname, 'data element', gc_rollname, 'not active'.
-    gv_error = abap_true.
-    RETURN.
-  ENDIF.
-
-  APPEND ls_new TO lt_dd03p.
-
   IF p_test = abap_true.
-    WRITE: / 'TABL', lv_tabname, gc_fieldname, gc_rollname, 'would be added'.
+    WRITE: / 'TABL', lv_tabname, gc_fieldname, 'TEST -', lv_action.
     RETURN.
   ENDIF.
 
@@ -310,7 +360,7 @@ FORM extend_table USING pv_table TYPE csequence.
              '- finish in SE11/SE14 (activate and adjust database, keep data)'.
     gv_error = abap_true.
   ELSE.
-    WRITE: / 'TABL', lv_tabname, gc_fieldname, 'added and activated'.
+    WRITE: / 'TABL', lv_tabname, gc_fieldname, lv_action, '- activated'.
   ENDIF.
 
 ENDFORM.

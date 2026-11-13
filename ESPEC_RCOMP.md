@@ -8,8 +8,8 @@ de substituir o valor por planta através de uma tabela de Mapping.
 
 | Objeto | Alteração |
 |---|---|
-| `Y0000CO_COGS` | campo novo `RCOMP` (`RCOMP_D`, CHAR 6) no fim da tabela |
-| `Y0000CO_COGS_DEL` | mesmo campo, para o backup de deleção manter o valor |
+| `Y0000CO_COGS` | campo novo `RCOMP` (`RCOMP_D`, CHAR 6) logo após `MATNR` (primeiro campo depois da chave) |
+| `Y0000CO_COGS_DEL` | mesmo campo, no fim da tabela, para o backup de deleção manter o valor |
 | `Y0000CO_COGS_RCP` (nova) | Mapping: chave `MANDT`, `BUKRS`, `WERKS` -> `RCOMP` |
 | `Y0000CO_COGS_TOP` | `RCOMP` em `TY_OUT` + caches `GT_RCOMP_MAP` / `GT_RCOMP_T001` |
 | `Y0000CO_COGS_F01` | `FORM GET_RCOMP`, chamado em `GET_AUX_DATA` |
