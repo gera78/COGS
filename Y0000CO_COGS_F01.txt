@@ -1822,10 +1822,13 @@ ENDFORM.
 *& 2. Not found there (or RCOMP empty): original T001-RCOMP of BUKRS.
 *& Lines that already carry a RCOMP (read back from Y0000CO_COGS) are
 *& kept as saved.
+*& The value is saved in its external format, without leading zeros
+*& (108, not 000108), whichever the source.
 *&---------------------------------------------------------------------*
 FORM get_rcomp.
 
-  DATA: ls_t001 TYPE ty_rcomp_t001.
+  DATA: ls_t001  TYPE ty_rcomp_t001,
+        lv_rcomp TYPE t001-rcomp.
 
   CHECK gt_out IS NOT INITIAL.
 
@@ -1847,29 +1850,41 @@ FORM get_rcomp.
                         werks = <fs_out>-werks.
 
     IF sy-subrc = 0 AND <fs_map>-rcomp IS NOT INITIAL.
-      <fs_out>-rcomp = <fs_map>-rcomp.
-      CONTINUE.
+
+      lv_rcomp = <fs_map>-rcomp.
+
+    ELSE.
+
+      " 2. Fallback: original company of the company code (T001)
+      READ TABLE gt_rcomp_t001 INTO ls_t001
+           WITH TABLE KEY bukrs = <fs_out>-bukrs.
+
+      IF sy-subrc <> 0.
+
+        CLEAR ls_t001.
+        ls_t001-bukrs = <fs_out>-bukrs.
+
+        SELECT SINGLE rcomp
+          FROM t001
+          INTO @ls_t001-rcomp
+         WHERE bukrs = @<fs_out>-bukrs.
+
+        INSERT ls_t001 INTO TABLE gt_rcomp_t001.
+
+      ENDIF.
+
+      lv_rcomp = ls_t001-rcomp.
+
     ENDIF.
 
-    " 2. Fallback: original company of the company code (T001)
-    READ TABLE gt_rcomp_t001 INTO ls_t001
-         WITH TABLE KEY bukrs = <fs_out>-bukrs.
+    " External format: no leading zeros (000108 -> 108)
+    CALL FUNCTION 'CONVERSION_EXIT_ALPHA_OUTPUT'
+      EXPORTING
+        input  = lv_rcomp
+      IMPORTING
+        output = lv_rcomp.
 
-    IF sy-subrc <> 0.
-
-      CLEAR ls_t001.
-      ls_t001-bukrs = <fs_out>-bukrs.
-
-      SELECT SINGLE rcomp
-        FROM t001
-        INTO @ls_t001-rcomp
-       WHERE bukrs = @<fs_out>-bukrs.
-
-      INSERT ls_t001 INTO TABLE gt_rcomp_t001.
-
-    ENDIF.
-
-    <fs_out>-rcomp = ls_t001-rcomp.
+    <fs_out>-rcomp = lv_rcomp.
 
   ENDLOOP.
 

@@ -31,8 +31,9 @@ Exemplo de Mapping:
 | 0218 | 9060 | 108 |
 | 0218 | 9200 | 44 |
 
-`RCOMP_D` tem conversão ALPHA: `108` é gravado como `000108`, mesmo formato da
-`T001`.
+Na tabela de Mapping o valor fica no formato interno (`000108`, conversão ALPHA
+do `RCOMP_D`, mesmo formato da `T001`). Na `Y0000CO_COGS` o `RCOMP` é gravado no
+formato original, sem zeros à esquerda (`108`), venha do Mapping ou da `T001`.
 
 ## Manutenção do Mapping (`Y0000CO_COGS_ADMIN`, radio `P_RCP`)
 - Abre a tela 9100 (tela de seleção definida no `SCR_ADM`) com um
