@@ -164,6 +164,16 @@ TYPES: BEGIN OF ty_out,
          icp           TYPE ty_num,  "ICP
          fx            TYPE ty_num , "FX
 
+*--- GI FX (goods issues of the companies in GR_FX_BUKRS)
+         gi_curr        TYPE waers,  "plant country currency
+         mrate          TYPE ty_num, "M rate RHCUR -> GI_CURR
+         gi_mrate       TYPE ty_num, "GR converted to GI_CURR
+         gi_invcurr     TYPE ty_num, "GR original (RHCUR)
+         gi_mrate_acc   TYPE ty_num, "accumulated GI_MRATE
+         gi_invcurr_acc TYPE ty_num, "accumulated GI_INVCURR
+         gi_fx          TYPE ty_num, "GI_MRATE_ACC / GI_INVCURR_ACC
+         doc_fx         TYPE ty_num, "HSL / WSL
+
 
          vbel2         TYPE bseg-vbel2,
          kunnr_vbak    TYPE vbak-kunnr,
@@ -585,6 +595,9 @@ TYPES: BEGIN OF ty_precision,
          vl_pu_bsx      TYPE ty_num,
          vl_pu_ser      TYPE ty_num,
          vl_pu_tot      TYPE ty_num,
+         gi_curr        TYPE waers,
+         gi_mrate_acc   TYPE ty_num,
+         gi_invcurr_acc TYPE ty_num,
        END OF ty_precision.
 
 TYPES: ty_result_tab TYPE STANDARD TABLE OF ty_result WITH DEFAULT KEY.
@@ -629,3 +642,55 @@ TYPES: BEGIN OF ty_bklas,
 
 DATA gt_bklas TYPE HASHED TABLE OF ty_bklas
               WITH UNIQUE KEY werks matnr.
+
+*---------------------------------------------------------------------*
+* GI FX - goods issues of the companies in GR_FX_BUKRS
+*---------------------------------------------------------------------*
+* GI_CURR is the currency of the plant country (T001W-LAND1 -> T005).
+* Each goods issue (BLART in GR_FX_BLART) is converted from RHCUR to
+* GI_CURR with the M rate of its posting date; converted and original
+* values are accumulated per material since GC_GOLIVE_FLOOR and their
+* ratio is GI_FX. The balance is carried in Y0000CO_COGS_BAL. Scope is
+* filled once by FX_INIT_SCOPE (F01).
+CONSTANTS: gc_fx_rate_type    TYPE tcurr-kurst VALUE 'M',
+           gc_fx_rate_max_age TYPE i           VALUE 45. " days
+
+TYPES: BEGIN OF ty_fx_plant,
+         werks TYPE werks_d,
+         waers TYPE waers,
+       END OF ty_fx_plant,
+       BEGIN OF ty_fx_rate,
+         fcurr TYPE waers,
+         tcurr TYPE waers,
+         datum TYPE d,
+         valid TYPE abap_bool,
+         rate  TYPE ty_num,
+       END OF ty_fx_rate,
+       BEGIN OF ty_fx_rev,
+         bukrs TYPE bukrs,
+         belnr TYPE belnr_d,
+         gjahr TYPE gjahr,
+         budat TYPE budat,
+       END OF ty_fx_rev,
+       BEGIN OF ty_fx_log,
+         werks TYPE werks_d,
+         belnr TYPE belnr_d,
+         gjahr TYPE gjahr,
+         text  TYPE char80,
+       END OF ty_fx_log.
+
+DATA: gr_fx_bukrs       TYPE RANGE OF bukrs,
+      gr_fx_blart       TYPE RANGE OF blart,
+      gt_fx_plant       TYPE HASHED TABLE OF ty_fx_plant
+                        WITH UNIQUE KEY werks,
+      gt_fx_rate        TYPE HASHED TABLE OF ty_fx_rate
+                        WITH UNIQUE KEY fcurr tcurr datum,
+      gt_fx_rev         TYPE HASHED TABLE OF ty_fx_rev
+                        WITH UNIQUE KEY bukrs belnr gjahr,
+      gt_fx_log         TYPE SORTED TABLE OF ty_fx_log
+                        WITH UNIQUE KEY werks belnr gjahr text,
+      gv_fx_active      TYPE abap_bool, " current material in scope
+      gv_gi_curr        TYPE waers,
+      gv_gi_mrate_acc   TYPE ty_num,
+      gv_gi_invcurr_acc TYPE ty_num,
+      gv_xreversing     TYPE acdoca-xreversing.

@@ -1,0 +1,715 @@
+*&---------------------------------------------------------------------*
+*& Report Y0000CO_COGS_FXCHK
+*&---------------------------------------------------------------------*
+*& READ-ONLY diagnostic for the planned GI FX logic of Y0000CO_COGS
+*& (GI_CURR / MRATE / GI_FX for goods issues of selected companies).
+*& Nothing is written to the database.
+*&
+*& Built for large volumes (tens of millions of ACDOCA lines): the
+*& database joins and aggregates, ABAP only classifies the groups.
+*&   Query 1: goods-issue lines (ledger 0L, KTOSL BSX, BLART in S_BLART)
+*&            grouped by plant / period / plant currency / sales org.
+*&            Sales org = BSEG-VBEL2 -> VBAK-VKORG (same source as COGS),
+*&            else ACDOCA-VKORG (profitability segment), else none.
+*&   Query 2: only for lines without sales org - grouped by plant /
+*&            customer (ACDOCA-KUNNR) with the customer country.
+*&   Query 3: only for plants that end up with more than one currency -
+*&            plant / material / sales org, to list the materials.
+*& Per group, ABAP applies the agreed determination:
+*&   country  = sales org address (TVKO-ADRNR -> ADRC-COUNTRY),
+*&              else sales org company code (T001-LAND1);
+*&   currency = T005-WAERS, accepted only if the M rate plant currency
+*&              -> currency is not older than P_DAYS on both the first
+*&              and the last posting date of the group; otherwise the
+*&              sales org company code currency (T001-WAERS), same check.
+*&
+*& Output: in dialog, three CSV files in P_DIR (';', UTF-8); in
+*& background (recommended for big ranges), the same CSV lines are
+*& written to the spool list - download it from SM37/SP01.
+*&   FXCHK_SUMMARY.csv   - groups by plant / source / sales org /
+*&                         country / currencies / status
+*&   FXCHK_NOSORG.csv    - lines without sales org, by plant / customer
+*&   FXCHK_CONFLICTS.csv - plant + material with more than one currency
+*&
+*& Text symbols:  B01 'Selection'   B02 'Output'
+*& Selection texts:
+*&   S_BUKRS 'Company code'   S_WERKS 'Plant'   S_PERIOD 'Period/Year'
+*&   S_BLART 'Document type'  P_DAYS  'Max. rate age (days)'
+*&   P_DIR   'Target folder (PC)'
+*&---------------------------------------------------------------------*
+REPORT y0000co_cogs_fxchk LINE-SIZE 1023.
+
+TYPES: ty_cnt TYPE p LENGTH 12 DECIMALS 0.
+
+TYPES: BEGIN OF ty_grp,
+         werks       TYPE acdoca-werks,
+         fiscyearper TYPE acdoca-fiscyearper,
+         rhcur       TYPE acdoca-rhcur,
+         vkorg_so    TYPE vbak-vkorg,
+         vkorg_acd   TYPE acdoca-vkorg,
+         lines       TYPE ty_cnt,
+         budat_min   TYPE acdoca-budat,
+         budat_max   TYPE acdoca-budat,
+         belnr       TYPE acdoca-belnr,
+       END OF ty_grp,
+       BEGIN OF ty_nosorg,
+         werks TYPE acdoca-werks,
+         kunnr TYPE acdoca-kunnr,
+         land1 TYPE kna1-land1,
+         lines TYPE ty_cnt,
+         belnr TYPE acdoca-belnr,
+       END OF ty_nosorg,
+       BEGIN OF ty_matgrp,
+         werks     TYPE acdoca-werks,
+         matnr     TYPE acdoca-matnr,
+         vkorg_so  TYPE vbak-vkorg,
+         vkorg_acd TYPE acdoca-vkorg,
+         rhcur     TYPE acdoca-rhcur,
+         lines     TYPE ty_cnt,
+         budat_max TYPE acdoca-budat,
+       END OF ty_matgrp.
+
+TYPES: BEGIN OF ty_vkorg,
+         vkorg     TYPE tvko-vkorg,
+         bukrs     TYPE tvko-bukrs,
+         land_adr  TYPE adrc-country,
+         land_bukr TYPE t001-land1,
+         waers_bkr TYPE t001-waers,
+       END OF ty_vkorg,
+       BEGIN OF ty_t005,
+         land1 TYPE t005-land1,
+         waers TYPE t005-waers,
+       END OF ty_t005,
+       BEGIN OF ty_rate,
+         fcurr  TYPE waers,
+         tcurr  TYPE waers,
+         datum  TYPE d,
+         status TYPE char4,                " OK / OLD / NONE / SAME
+         vfrom  TYPE d,
+       END OF ty_rate,
+       BEGIN OF ty_det,                    " result of the determination
+         source    TYPE char4,             " VBAK / ACDO / NONE
+         vkorg     TYPE vkorg,
+         land1     TYPE land1,
+         land_src  TYPE char4,             " ADRC / T001
+         cur_t005  TYPE waers,
+         rate_t005 TYPE char4,
+         cur_final TYPE waers,
+         status    TYPE char16,
+         vfrom     TYPE d,
+       END OF ty_det.
+
+TYPES: BEGIN OF ty_sum,
+         werks     TYPE werks_d,
+         source    TYPE char4,
+         vkorg     TYPE vkorg,
+         land1     TYPE land1,
+         land_src  TYPE char4,
+         rhcur     TYPE waers,
+         cur_t005  TYPE waers,
+         rate_t005 TYPE char4,
+         cur_final TYPE waers,
+         status    TYPE char16,
+         lines     TYPE ty_cnt,
+         periods   TYPE i,
+         budat_min TYPE d,
+         budat_max TYPE d,
+         belnr     TYPE belnr_d,
+         vfrom     TYPE d,
+       END OF ty_sum,
+       BEGIN OF ty_pcur,
+         werks     TYPE werks_d,
+         cur_final TYPE waers,
+         lines     TYPE ty_cnt,
+       END OF ty_pcur,
+       BEGIN OF ty_conf,
+         werks     TYPE werks_d,
+         matnr     TYPE matnr,
+         cur_final TYPE waers,
+         vkorg     TYPE vkorg,
+         lines     TYPE ty_cnt,
+         budat_max TYPE d,
+       END OF ty_conf.
+
+DATA: gt_grp    TYPE STANDARD TABLE OF ty_grp WITH EMPTY KEY,
+      gt_vkorg  TYPE HASHED TABLE OF ty_vkorg WITH UNIQUE KEY vkorg,
+      gt_t005   TYPE HASHED TABLE OF ty_t005  WITH UNIQUE KEY land1,
+      gt_rate   TYPE HASHED TABLE OF ty_rate  WITH UNIQUE KEY fcurr tcurr datum,
+      gt_sum    TYPE HASHED TABLE OF ty_sum
+                WITH UNIQUE KEY werks source vkorg land1 land_src rhcur
+                                cur_t005 rate_t005 cur_final status,
+      gt_pcur   TYPE HASHED TABLE OF ty_pcur  WITH UNIQUE KEY werks cur_final,
+      gt_nosorg TYPE STANDARD TABLE OF ty_nosorg WITH EMPTY KEY,
+      gt_conf   TYPE STANDARD TABLE OF ty_conf WITH EMPTY KEY,
+      gv_total  TYPE ty_cnt,
+      gv_sep    TYPE c LENGTH 1.
+
+DATA: gv_bukrs  TYPE acdoca-rbukrs,
+      gv_werks  TYPE acdoca-werks,
+      gv_period TYPE acdoca-fiscyearper,
+      gv_blart  TYPE acdoca-blart.
+
+*---------------------------------------------------------------------*
+* Selection screen
+*---------------------------------------------------------------------*
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE TEXT-b01.
+  SELECT-OPTIONS: s_bukrs  FOR gv_bukrs DEFAULT '0218',
+                  s_werks  FOR gv_werks,
+                  s_period FOR gv_period OBLIGATORY,
+                  s_blart  FOR gv_blart DEFAULT 'WL'.
+  PARAMETERS:     p_days   TYPE i DEFAULT 31.
+SELECTION-SCREEN END OF BLOCK b01.
+
+SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE TEXT-b02.
+  PARAMETERS: p_dir TYPE string LOWER CASE.
+SELECTION-SCREEN END OF BLOCK b02.
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_dir.
+  cl_gui_frontend_services=>directory_browse(
+    CHANGING
+      selected_folder = p_dir
+    EXCEPTIONS
+      OTHERS          = 1 ).
+
+*---------------------------------------------------------------------*
+* START-OF-SELECTION
+*---------------------------------------------------------------------*
+START-OF-SELECTION.
+
+  IF sy-batch = abap_false.
+    IF p_dir IS INITIAL.
+      MESSAGE 'Enter the target folder (or run in background)' TYPE 'S'
+        DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    cl_gui_frontend_services=>get_file_separator(
+      CHANGING
+        file_separator = gv_sep
+      EXCEPTIONS
+        OTHERS         = 1 ).
+    IF gv_sep IS INITIAL.
+      gv_sep = '\'.
+    ENDIF.
+  ENDIF.
+
+  PERFORM select_groups.
+  PERFORM classify_groups.
+  PERFORM select_nosorg.
+  PERFORM select_conflicts.
+  PERFORM write_output.
+
+*&---------------------------------------------------------------------*
+*& FORM select_groups - query 1, aggregated in the database
+*&---------------------------------------------------------------------*
+*& BSEG is joined on the full key (BUZEI included), so each ACDOCA line
+*& matches at most one BSEG line and the counts are not multiplied.
+*&---------------------------------------------------------------------*
+FORM select_groups.
+
+  SELECT a~werks, a~fiscyearper, a~rhcur,
+         v~vkorg AS vkorg_so, a~vkorg AS vkorg_acd,
+         COUNT(*)       AS lines,
+         MIN( a~budat ) AS budat_min,
+         MAX( a~budat ) AS budat_max,
+         MIN( a~belnr ) AS belnr
+    FROM acdoca AS a
+    LEFT OUTER JOIN bseg AS b
+      ON  b~bukrs = a~rbukrs
+      AND b~belnr = a~belnr
+      AND b~gjahr = a~gjahr
+      AND b~buzei = a~buzei
+    LEFT OUTER JOIN vbak AS v
+      ON  v~vbeln = b~vbel2
+    WHERE a~rldnr       = '0L'
+      AND a~rbukrs      IN @s_bukrs
+      AND a~werks       IN @s_werks
+      AND a~fiscyearper IN @s_period
+      AND a~blart       IN @s_blart
+      AND a~ktosl       = 'BSX'
+      AND a~matnr       <> @space
+      AND a~werks       <> @space
+    GROUP BY a~werks, a~fiscyearper, a~rhcur, v~vkorg, a~vkorg
+    INTO CORRESPONDING FIELDS OF TABLE @gt_grp.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM classify_groups - applies the determination to each group
+*&---------------------------------------------------------------------*
+FORM classify_groups.
+
+  DATA: ls_det TYPE ty_det,
+        ls_sum TYPE ty_sum.
+
+  LOOP AT gt_grp INTO DATA(ls_grp).
+
+    gv_total = gv_total + ls_grp-lines.
+
+    PERFORM determine USING ls_grp-vkorg_so ls_grp-vkorg_acd ls_grp-rhcur
+                            ls_grp-budat_min ls_grp-budat_max
+                      CHANGING ls_det.
+
+    CLEAR ls_sum.
+    MOVE-CORRESPONDING ls_det TO ls_sum.
+    ls_sum-werks = ls_grp-werks.
+    ls_sum-rhcur = ls_grp-rhcur.
+
+    READ TABLE gt_sum ASSIGNING FIELD-SYMBOL(<ls_sum>) FROM ls_sum.
+    IF sy-subrc <> 0.
+      ls_sum-budat_min = ls_grp-budat_min.
+      ls_sum-budat_max = ls_grp-budat_max.
+      ls_sum-belnr     = ls_grp-belnr.
+      INSERT ls_sum INTO TABLE gt_sum ASSIGNING <ls_sum>.
+    ENDIF.
+    <ls_sum>-lines   = <ls_sum>-lines + ls_grp-lines.
+    <ls_sum>-periods = <ls_sum>-periods + 1.
+    IF ls_grp-budat_min < <ls_sum>-budat_min.
+      <ls_sum>-budat_min = ls_grp-budat_min.
+    ENDIF.
+    IF ls_grp-budat_max > <ls_sum>-budat_max.
+      <ls_sum>-budat_max = ls_grp-budat_max.
+    ENDIF.
+
+    READ TABLE gt_pcur ASSIGNING FIELD-SYMBOL(<ls_pcur>)
+      WITH TABLE KEY werks = ls_grp-werks cur_final = ls_det-cur_final.
+    IF sy-subrc <> 0.
+      INSERT VALUE #( werks = ls_grp-werks cur_final = ls_det-cur_final )
+        INTO TABLE gt_pcur ASSIGNING <ls_pcur>.
+    ENDIF.
+    <ls_pcur>-lines = <ls_pcur>-lines + ls_grp-lines.
+
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM determine - sales org -> country -> currency -> rate check
+*&---------------------------------------------------------------------*
+FORM determine USING    pv_vkorg_so  TYPE vkorg
+                        pv_vkorg_acd TYPE vkorg
+                        pv_rhcur     TYPE waers
+                        pv_date_min  TYPE d
+                        pv_date_max  TYPE d
+               CHANGING ps_det       TYPE ty_det.
+
+  DATA: ls_vkorg   TYPE ty_vkorg,
+        lv_fb_rate TYPE char4,
+        lv_vfrom   TYPE d.
+
+  CLEAR ps_det.
+
+  IF pv_vkorg_so IS NOT INITIAL.
+    ps_det-source = 'VBAK'.
+    ps_det-vkorg  = pv_vkorg_so.
+  ELSEIF pv_vkorg_acd IS NOT INITIAL.
+    ps_det-source = 'ACDO'.
+    ps_det-vkorg  = pv_vkorg_acd.
+  ELSE.
+    ps_det-source = 'NONE'.
+    ps_det-status = 'NO_SALES_ORG'.
+    RETURN.
+  ENDIF.
+
+  PERFORM get_vkorg USING ps_det-vkorg CHANGING ls_vkorg.
+  IF ls_vkorg-land_adr IS NOT INITIAL.
+    ps_det-land1    = ls_vkorg-land_adr.
+    ps_det-land_src = 'ADRC'.
+  ELSEIF ls_vkorg-land_bukr IS NOT INITIAL.
+    ps_det-land1    = ls_vkorg-land_bukr.
+    ps_det-land_src = 'T001'.
+  ELSE.
+    ps_det-status = 'NO_COUNTRY'.
+    RETURN.
+  ENDIF.
+
+  PERFORM get_t005_waers USING ps_det-land1 CHANGING ps_det-cur_t005.
+  IF ps_det-cur_t005 IS NOT INITIAL.
+    PERFORM get_rate_range USING pv_rhcur ps_det-cur_t005 pv_date_min pv_date_max
+                           CHANGING ps_det-rate_t005 ps_det-vfrom.
+  ELSE.
+    ps_det-rate_t005 = 'NOCR'.
+  ENDIF.
+
+  IF ps_det-rate_t005 = 'OK' OR ps_det-rate_t005 = 'SAME'.
+    ps_det-cur_final = ps_det-cur_t005.
+    ps_det-status    = |T005_{ ps_det-rate_t005 }|.
+    RETURN.
+  ENDIF.
+
+  IF ls_vkorg-waers_bkr IS NOT INITIAL.
+    PERFORM get_rate_range USING pv_rhcur ls_vkorg-waers_bkr pv_date_min pv_date_max
+                           CHANGING lv_fb_rate lv_vfrom.
+    IF lv_fb_rate = 'OK' OR lv_fb_rate = 'SAME'.
+      ps_det-cur_final = ls_vkorg-waers_bkr.
+      ps_det-status    = |FALLBACK_{ lv_fb_rate }|.
+      RETURN.
+    ENDIF.
+  ENDIF.
+
+  ps_det-status = 'NO_RATE'.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM get_vkorg - sales org company code, address country, T001 data
+*&---------------------------------------------------------------------*
+FORM get_vkorg USING    pv_vkorg TYPE vkorg
+               CHANGING ps_vkorg TYPE ty_vkorg.
+
+  READ TABLE gt_vkorg INTO ps_vkorg WITH TABLE KEY vkorg = pv_vkorg.
+  CHECK sy-subrc <> 0.
+
+  CLEAR ps_vkorg.
+  ps_vkorg-vkorg = pv_vkorg.
+
+  SELECT SINGLE bukrs, adrnr FROM tvko
+    WHERE vkorg = @pv_vkorg
+    INTO @DATA(ls_tvko).
+  IF sy-subrc = 0.
+    ps_vkorg-bukrs = ls_tvko-bukrs.
+    IF ls_tvko-adrnr IS NOT INITIAL.
+      SELECT country FROM adrc
+        WHERE addrnumber = @ls_tvko-adrnr
+        ORDER BY PRIMARY KEY
+        INTO @ps_vkorg-land_adr
+        UP TO 1 ROWS.
+      ENDSELECT.
+    ENDIF.
+    IF ls_tvko-bukrs IS NOT INITIAL.
+      SELECT SINGLE land1, waers FROM t001
+        WHERE bukrs = @ls_tvko-bukrs
+        INTO (@ps_vkorg-land_bukr, @ps_vkorg-waers_bkr).
+    ENDIF.
+  ENDIF.
+
+  INSERT ps_vkorg INTO TABLE gt_vkorg.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM get_t005_waers - cached country currency
+*&---------------------------------------------------------------------*
+FORM get_t005_waers USING    pv_land1 TYPE land1
+                    CHANGING pv_waers TYPE waers.
+
+  READ TABLE gt_t005 INTO DATA(ls_t005) WITH TABLE KEY land1 = pv_land1.
+  IF sy-subrc <> 0.
+    ls_t005-land1 = pv_land1.
+    SELECT SINGLE waers FROM t005
+      WHERE land1 = @pv_land1
+      INTO @ls_t005-waers.
+    INSERT ls_t005 INTO TABLE gt_t005.
+  ENDIF.
+  pv_waers = ls_t005-waers.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM get_rate_range - rate must be OK on both dates of the group
+*&---------------------------------------------------------------------*
+FORM get_rate_range USING    pv_from     TYPE waers
+                             pv_to       TYPE waers
+                             pv_date_min TYPE d
+                             pv_date_max TYPE d
+                    CHANGING pv_status   TYPE char4
+                             pv_vfrom    TYPE d.
+
+  DATA: lv_status_max TYPE char4,
+        lv_vfrom_max  TYPE d.
+
+  PERFORM get_rate USING pv_from pv_to pv_date_min CHANGING pv_status pv_vfrom.
+  CHECK pv_status = 'OK'.
+
+  PERFORM get_rate USING pv_from pv_to pv_date_max CHANGING lv_status_max lv_vfrom_max.
+  pv_status = lv_status_max.
+  pv_vfrom  = lv_vfrom_max.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM get_rate - M rate on one date
+*&---------------------------------------------------------------------*
+*& OK   - rate found, VALID_FROM within P_DAYS before the date
+*& OLD  - rate found but older than P_DAYS (e.g. LTL kept in T005)
+*& NONE - no rate at all
+*& SAME - same currency, no conversion needed
+*&---------------------------------------------------------------------*
+FORM get_rate USING    pv_from   TYPE waers
+                       pv_to     TYPE waers
+                       pv_date   TYPE d
+              CHANGING pv_status TYPE char4
+                       pv_vfrom  TYPE d.
+
+  DATA: ls_rate TYPE ty_rate,
+        lv_rate TYPE tcurr-ukurs.
+
+  CLEAR: pv_status, pv_vfrom.
+
+  IF pv_from = pv_to.
+    pv_status = 'SAME'.
+    RETURN.
+  ENDIF.
+
+  READ TABLE gt_rate INTO ls_rate
+    WITH TABLE KEY fcurr = pv_from tcurr = pv_to datum = pv_date.
+  IF sy-subrc <> 0.
+    ls_rate-fcurr = pv_from.
+    ls_rate-tcurr = pv_to.
+    ls_rate-datum = pv_date.
+
+    CALL FUNCTION 'READ_EXCHANGE_RATE'
+      EXPORTING
+        date             = pv_date
+        foreign_currency = pv_from
+        local_currency   = pv_to
+        type_of_rate     = 'M'
+      IMPORTING
+        exchange_rate    = lv_rate
+        valid_from_date  = ls_rate-vfrom
+      EXCEPTIONS
+        OTHERS           = 1.
+    IF sy-subrc <> 0 OR lv_rate = 0.
+      ls_rate-status = 'NONE'.
+    ELSEIF pv_date - ls_rate-vfrom > p_days.
+      ls_rate-status = 'OLD'.
+    ELSE.
+      ls_rate-status = 'OK'.
+    ENDIF.
+    INSERT ls_rate INTO TABLE gt_rate.
+  ENDIF.
+
+  pv_status = ls_rate-status.
+  pv_vfrom  = ls_rate-vfrom.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM select_nosorg - query 2, lines without any sales org
+*&---------------------------------------------------------------------*
+FORM select_nosorg.
+
+  CHECK line_exists( gt_sum[ status = 'NO_SALES_ORG' ] ).
+
+  SELECT a~werks, a~kunnr, k~land1,
+         COUNT(*)       AS lines,
+         MIN( a~belnr ) AS belnr
+    FROM acdoca AS a
+    LEFT OUTER JOIN bseg AS b
+      ON  b~bukrs = a~rbukrs
+      AND b~belnr = a~belnr
+      AND b~gjahr = a~gjahr
+      AND b~buzei = a~buzei
+    LEFT OUTER JOIN vbak AS v
+      ON  v~vbeln = b~vbel2
+    LEFT OUTER JOIN kna1 AS k
+      ON  k~kunnr = a~kunnr
+    WHERE a~rldnr       = '0L'
+      AND a~rbukrs      IN @s_bukrs
+      AND a~werks       IN @s_werks
+      AND a~fiscyearper IN @s_period
+      AND a~blart       IN @s_blart
+      AND a~ktosl       = 'BSX'
+      AND a~matnr       <> @space
+      AND a~werks       <> @space
+      AND a~vkorg       = @space
+      AND v~vbeln       IS NULL
+    GROUP BY a~werks, a~kunnr, k~land1
+    INTO CORRESPONDING FIELDS OF TABLE @gt_nosorg.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM select_conflicts - query 3, only plants with > 1 currency
+*&---------------------------------------------------------------------*
+FORM select_conflicts.
+
+  TYPES: BEGIN OF ty_mcur,
+           werks     TYPE werks_d,
+           matnr     TYPE matnr,
+           cur_final TYPE waers,
+         END OF ty_mcur.
+
+  DATA: lr_werks TYPE RANGE OF acdoca-werks,
+        lt_mat   TYPE STANDARD TABLE OF ty_matgrp WITH EMPTY KEY,
+        lt_mcur  TYPE SORTED TABLE OF ty_conf WITH UNIQUE KEY werks matnr cur_final vkorg,
+        lt_ncur  TYPE SORTED TABLE OF ty_mcur WITH UNIQUE KEY werks matnr cur_final,
+        ls_det   TYPE ty_det,
+        lv_prev  TYPE werks_d,
+        lv_count TYPE i.
+
+  " Plants with more than one final currency (blank = undetermined)
+  LOOP AT gt_pcur INTO DATA(ls_pcur) WHERE cur_final IS NOT INITIAL.
+    lv_count = REDUCE i( INIT n = 0 FOR p IN gt_pcur
+                         WHERE ( werks = ls_pcur-werks AND cur_final IS NOT INITIAL )
+                         NEXT n = n + 1 ).
+    IF lv_count > 1 AND ls_pcur-werks <> lv_prev.
+      APPEND VALUE #( sign = 'I' option = 'EQ' low = ls_pcur-werks ) TO lr_werks.
+      lv_prev = ls_pcur-werks.
+    ENDIF.
+  ENDLOOP.
+  CHECK lr_werks IS NOT INITIAL.
+
+  SELECT a~werks, a~matnr, v~vkorg AS vkorg_so, a~vkorg AS vkorg_acd, a~rhcur,
+         COUNT(*)       AS lines,
+         MAX( a~budat ) AS budat_max
+    FROM acdoca AS a
+    LEFT OUTER JOIN bseg AS b
+      ON  b~bukrs = a~rbukrs
+      AND b~belnr = a~belnr
+      AND b~gjahr = a~gjahr
+      AND b~buzei = a~buzei
+    LEFT OUTER JOIN vbak AS v
+      ON  v~vbeln = b~vbel2
+    WHERE a~rldnr       = '0L'
+      AND a~rbukrs      IN @s_bukrs
+      AND a~werks       IN @lr_werks
+      AND a~fiscyearper IN @s_period
+      AND a~blart       IN @s_blart
+      AND a~ktosl       = 'BSX'
+      AND a~matnr       <> @space
+    GROUP BY a~werks, a~matnr, v~vkorg, a~vkorg, a~rhcur
+    INTO CORRESPONDING FIELDS OF TABLE @lt_mat.
+
+  " Currency per material / sales org (rate check at the last date)
+  LOOP AT lt_mat INTO DATA(ls_mat).
+    PERFORM determine USING ls_mat-vkorg_so ls_mat-vkorg_acd ls_mat-rhcur
+                            ls_mat-budat_max ls_mat-budat_max
+                      CHANGING ls_det.
+    CHECK ls_det-cur_final IS NOT INITIAL.
+    READ TABLE lt_mcur ASSIGNING FIELD-SYMBOL(<ls_mcur>)
+      WITH TABLE KEY werks = ls_mat-werks matnr = ls_mat-matnr
+                     cur_final = ls_det-cur_final vkorg = ls_det-vkorg.
+    IF sy-subrc <> 0.
+      INSERT VALUE #( werks = ls_mat-werks matnr = ls_mat-matnr
+                      cur_final = ls_det-cur_final vkorg = ls_det-vkorg )
+        INTO TABLE lt_mcur ASSIGNING <ls_mcur>.
+      INSERT VALUE #( werks = ls_mat-werks matnr = ls_mat-matnr
+                      cur_final = ls_det-cur_final ) INTO TABLE lt_ncur.
+    ENDIF.
+    <ls_mcur>-lines = <ls_mcur>-lines + ls_mat-lines.
+    IF ls_mat-budat_max > <ls_mcur>-budat_max.
+      <ls_mcur>-budat_max = ls_mat-budat_max.
+    ENDIF.
+  ENDLOOP.
+
+  " Keep only materials with more than one currency
+  LOOP AT lt_mcur INTO DATA(ls_conf).
+    lv_count = REDUCE i( INIT n = 0 FOR c IN lt_ncur
+                         WHERE ( werks = ls_conf-werks AND matnr = ls_conf-matnr )
+                         NEXT n = n + 1 ).
+    IF lv_count > 1.
+      APPEND ls_conf TO gt_conf.
+    ENDIF.
+  ENDLOOP.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM write_output - CSV files (dialog) or spool (background)
+*&---------------------------------------------------------------------*
+FORM write_output.
+
+  DATA: lt_out    TYPE string_table,
+        lt_sorted TYPE STANDARD TABLE OF ty_sum WITH EMPTY KEY,
+        lt_pcur   TYPE STANDARD TABLE OF ty_pcur WITH EMPTY KEY,
+        lv_cnt    TYPE ty_cnt.
+
+  " Short summary first (also the head of the spool in background)
+  WRITE: / 'Goods issue lines analysed:', gv_total.
+  ULINE.
+  WRITE: / 'Lines by status:'.
+  DATA(lt_status) = VALUE string_table( FOR s IN gt_sum ( CONV string( s-status ) ) ).
+  SORT lt_status.
+  DELETE ADJACENT DUPLICATES FROM lt_status.
+  LOOP AT lt_status INTO DATA(lv_status).
+    CLEAR lv_cnt.
+    LOOP AT gt_sum INTO DATA(ls_s) WHERE status = lv_status.
+      lv_cnt = lv_cnt + ls_s-lines.
+    ENDLOOP.
+    WRITE: / '  ', lv_status, lv_cnt.
+  ENDLOOP.
+  ULINE.
+  WRITE: / 'Plant x final currency (blank = not determined):'.
+  lt_pcur = gt_pcur.
+  SORT lt_pcur BY werks cur_final.
+  LOOP AT lt_pcur INTO DATA(ls_pcur).
+    WRITE: / '  ', ls_pcur-werks, ls_pcur-cur_final, ls_pcur-lines.
+  ENDLOOP.
+  ULINE.
+  WRITE: / 'Plant + material + currency rows with more than one currency:',
+           lines( gt_conf ).
+  ULINE.
+
+  " Summary
+  lt_sorted = gt_sum.
+  SORT lt_sorted BY werks status source vkorg.
+  APPEND `WERKS;SOURCE;VKORG;LAND1;LAND_SRC;RHCUR;CUR_T005;RATE_T005;` &&
+         `CUR_FINAL;STATUS;LINES;PERIODS;BUDAT_MIN;BUDAT_MAX;SAMPLE_BELNR;RATE_VALID_FROM`
+    TO lt_out.
+  LOOP AT lt_sorted INTO DATA(ls_sum).
+    APPEND |{ ls_sum-werks };{ ls_sum-source };{ ls_sum-vkorg };{ ls_sum-land1 };| &&
+           |{ ls_sum-land_src };{ ls_sum-rhcur };{ ls_sum-cur_t005 };| &&
+           |{ ls_sum-rate_t005 };{ ls_sum-cur_final };{ ls_sum-status };| &&
+           |{ ls_sum-lines };{ ls_sum-periods };{ ls_sum-budat_min DATE = ISO };| &&
+           |{ ls_sum-budat_max DATE = ISO };{ ls_sum-belnr };| &&
+           |{ ls_sum-vfrom DATE = ISO }| TO lt_out.
+  ENDLOOP.
+  PERFORM download USING 'FXCHK_SUMMARY.csv' CHANGING lt_out.
+
+  " Lines without sales org
+  CLEAR lt_out.
+  APPEND `WERKS;KUNNR;KNA1_LAND1;LINES;SAMPLE_BELNR` TO lt_out.
+  SORT gt_nosorg BY werks lines DESCENDING.
+  LOOP AT gt_nosorg INTO DATA(ls_nos).
+    APPEND |{ ls_nos-werks };{ ls_nos-kunnr };{ ls_nos-land1 };| &&
+           |{ ls_nos-lines };{ ls_nos-belnr }| TO lt_out.
+  ENDLOOP.
+  PERFORM download USING 'FXCHK_NOSORG.csv' CHANGING lt_out.
+
+  " Conflicts
+  CLEAR lt_out.
+  APPEND `WERKS;MATNR;CUR_FINAL;VKORG;LINES;LAST_BUDAT` TO lt_out.
+  SORT gt_conf BY werks matnr cur_final vkorg.
+  LOOP AT gt_conf INTO DATA(ls_conf).
+    APPEND |{ ls_conf-werks };{ ls_conf-matnr };{ ls_conf-cur_final };| &&
+           |{ ls_conf-vkorg };{ ls_conf-lines };{ ls_conf-budat_max DATE = ISO }|
+      TO lt_out.
+  ENDLOOP.
+  PERFORM download USING 'FXCHK_CONFLICTS.csv' CHANGING lt_out.
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM download - dialog: CSV file in P_DIR / background: spool list
+*&---------------------------------------------------------------------*
+FORM download USING    pv_name TYPE csequence
+              CHANGING pt_out  TYPE string_table.
+
+  DATA lv_file TYPE string.
+
+  IF sy-batch = abap_true.
+    NEW-PAGE.
+    WRITE: / |=== { pv_name } ===|.
+    LOOP AT pt_out INTO DATA(lv_line).
+      WRITE: / lv_line.
+    ENDLOOP.
+    RETURN.
+  ENDIF.
+
+  lv_file = |{ p_dir }{ gv_sep }{ pv_name }|.
+  cl_gui_frontend_services=>gui_download(
+    EXPORTING
+      filename = lv_file
+      filetype = 'ASC'
+      codepage = '4110'
+    CHANGING
+      data_tab = pt_out
+    EXCEPTIONS
+      OTHERS   = 1 ).
+  IF sy-subrc <> 0.
+    WRITE: / 'Download failed:', lv_file.
+  ELSE.
+    WRITE: / 'File written:', lv_file.
+  ENDIF.
+
+ENDFORM.
