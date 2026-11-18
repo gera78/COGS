@@ -42,8 +42,9 @@
 *     into GR/FR1/FR3/BSX/SER.
 *  5. FILL_OUT_ITEM / _PERIOD / _ACUM assemble GT_OUT at the three levels
 *     of granularity.
-*  6. GET_RCOMP (called by GET_AUX_DATA) fills the Company (RCOMP) of
-*     every line: Mapping table Y0000CO_COGS_RCP by BUKRS/WERKS, else T001.
+*  6. GET_RCOMP (end of GET_AUX_DATA) fills the Company (RCOMP) of
+*     every line: for 0218 with VKORG, T001 of the sales organization's
+*     company code (TVKO); otherwise T001 of the line's company code.
 *
 *  Important technical notes from development:
 *  - Only reads ACDOCA where RLDNR = '0L' (leading ledger).
@@ -1818,64 +1819,81 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& FORM get_rcomp - Company (RCOMP) of every GT_OUT line
 *&---------------------------------------------------------------------*
-*& 1. Mapping table Y0000CO_COGS_RCP by BUKRS + WERKS.
-*& 2. Not found there (or RCOMP empty): original T001-RCOMP of BUKRS.
+*& 1. Company codes in GR_RCOMP_VKORG_BUKRS (0218) with a sales
+*&    organization on the line: company code of the sales organization
+*&    (TVKO-BUKRS), then its T001-RCOMP.
+*& 2. Every other line (other company codes, no VKORG, VKORG not found
+*&    in TVKO): T001-RCOMP of the line's own company code.
+*& Called at the end of GET_AUX_DATA, after VKORG is filled (VBAK).
 *& Lines that already carry a RCOMP (read back from Y0000CO_COGS) are
 *& kept as saved.
 *& The value is saved in its external format, without leading zeros
-*& (108, not 000108), whichever the source.
+*& (108, not 000108).
 *&---------------------------------------------------------------------*
 FORM get_rcomp.
 
   DATA: ls_t001  TYPE ty_rcomp_t001,
+        ls_tvko  TYPE ty_rcomp_tvko,
+        lv_bukrs TYPE bukrs,
         lv_rcomp TYPE t001-rcomp.
 
   CHECK gt_out IS NOT INITIAL.
 
-  IF gv_rcomp_loaded = abap_false.
-
-    SELECT bukrs, werks, rcomp
-      FROM y0000co_cogs_rcp
-      INTO TABLE @gt_rcomp_map.
-
-    gv_rcomp_loaded = abap_true.
-
+  IF gr_rcomp_vkorg_bukrs IS INITIAL.
+    gr_rcomp_vkorg_bukrs = VALUE #( ( sign = 'I' option = 'EQ' low = '0218' ) ).
   ENDIF.
 
   LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_out>) WHERE rcomp IS INITIAL.
 
-    " 1. Mapping (company code + plant)
-    READ TABLE gt_rcomp_map ASSIGNING FIELD-SYMBOL(<fs_map>)
-         WITH TABLE KEY bukrs = <fs_out>-bukrs
-                        werks = <fs_out>-werks.
+    lv_bukrs = <fs_out>-bukrs.
 
-    IF sy-subrc = 0 AND <fs_map>-rcomp IS NOT INITIAL.
+    " 1. 0218 with sales organization: company code of the VKORG (TVKO)
+    IF <fs_out>-vkorg IS NOT INITIAL
+       AND <fs_out>-bukrs IN gr_rcomp_vkorg_bukrs.
 
-      lv_rcomp = <fs_map>-rcomp.
-
-    ELSE.
-
-      " 2. Fallback: original company of the company code (T001)
-      READ TABLE gt_rcomp_t001 INTO ls_t001
-           WITH TABLE KEY bukrs = <fs_out>-bukrs.
+      READ TABLE gt_rcomp_tvko INTO ls_tvko
+           WITH TABLE KEY vkorg = <fs_out>-vkorg.
 
       IF sy-subrc <> 0.
 
-        CLEAR ls_t001.
-        ls_t001-bukrs = <fs_out>-bukrs.
+        CLEAR ls_tvko.
+        ls_tvko-vkorg = <fs_out>-vkorg.
 
-        SELECT SINGLE rcomp
-          FROM t001
-          INTO @ls_t001-rcomp
-         WHERE bukrs = @<fs_out>-bukrs.
+        SELECT SINGLE bukrs
+          FROM tvko
+          INTO @ls_tvko-bukrs
+         WHERE vkorg = @<fs_out>-vkorg.
 
-        INSERT ls_t001 INTO TABLE gt_rcomp_t001.
+        INSERT ls_tvko INTO TABLE gt_rcomp_tvko.
 
       ENDIF.
 
-      lv_rcomp = ls_t001-rcomp.
+      " VKORG not found in TVKO: line's own company code (rule 2)
+      IF ls_tvko-bukrs IS NOT INITIAL.
+        lv_bukrs = ls_tvko-bukrs.
+      ENDIF.
 
     ENDIF.
+
+    " 2. RCOMP of the company code (T001)
+    READ TABLE gt_rcomp_t001 INTO ls_t001
+         WITH TABLE KEY bukrs = lv_bukrs.
+
+    IF sy-subrc <> 0.
+
+      CLEAR ls_t001.
+      ls_t001-bukrs = lv_bukrs.
+
+      SELECT SINGLE rcomp
+        FROM t001
+        INTO @ls_t001-rcomp
+       WHERE bukrs = @lv_bukrs.
+
+      INSERT ls_t001 INTO TABLE gt_rcomp_t001.
+
+    ENDIF.
+
+    lv_rcomp = ls_t001-rcomp.
 
     " External format: no leading zeros (000108 -> 108)
     CALL FUNCTION 'CONVERSION_EXIT_ALPHA_OUTPUT'
@@ -1912,9 +1930,6 @@ FORM get_aux_data.
                    WITH UNIQUE KEY rbukrs belnr gjahr.
 
   lt_bp_hash = gt_bp.
-
-* Company (RCOMP): Mapping table Y0000CO_COGS_RCP, else T001
-  PERFORM get_rcomp.
 
   DATA lt_bseg TYPE STANDARD TABLE OF ty_bseg_light.
 
@@ -2109,6 +2124,9 @@ FORM get_aux_data.
 
 
   ENDLOOP.
+
+* Company (RCOMP) - needs VKORG, filled in the loop above
+  PERFORM get_rcomp.
 
 ENDFORM.
 

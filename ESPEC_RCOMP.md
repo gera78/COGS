@@ -1,8 +1,8 @@
-# COGS - Empresa (RCOMP) por BUKRS/WERKS
+# COGS - Empresa (RCOMP)
 
 ## Objetivo
-Gravar em cada linha da `Y0000CO_COGS` a empresa (`T001-RCOMP`), com possibilidade
-de substituir o valor por planta através de uma tabela de Mapping.
+Gravar em cada linha da `Y0000CO_COGS` a empresa (`T001-RCOMP`). Para a 0218, a
+empresa vem da organização de vendas da linha (`TVKO`).
 
 ## Objetos
 
@@ -11,8 +11,8 @@ de substituir o valor por planta através de uma tabela de Mapping.
 | `Y0000CO_COGS` | campo novo `RCOMP` (`RCOMP_D`, CHAR 6) logo após `MATNR` (primeiro campo depois da chave) |
 | `Y0000CO_COGS_DEL` | mesmo campo, no fim da tabela, para o backup de deleção manter o valor |
 | `Y0000CO_COGS_RCP` (nova) | Mapping: chave `MANDT`, `BUKRS`, `WERKS` -> `RCOMP` |
-| `Y0000CO_COGS_TOP` | `RCOMP` em `TY_OUT` + caches `GT_RCOMP_MAP` / `GT_RCOMP_T001` |
-| `Y0000CO_COGS_F01` | `FORM GET_RCOMP`, chamado em `GET_AUX_DATA` |
+| `Y0000CO_COGS_TOP` | `RCOMP` em `TY_OUT` + caches `GT_RCOMP_TVKO` / `GT_RCOMP_T001` + range `GR_RCOMP_VKORG_BUKRS` |
+| `Y0000CO_COGS_F01` | `FORM GET_RCOMP`, chamado no fim de `GET_AUX_DATA` (depois do `VKORG`) |
 | `Y0000CO_COGS_F02` | `GET_RCOMP` também no caminho só de carry-forward; forms da manutenção do Mapping |
 | `Y0000CO_COGS_ADMIN` / `_SCR_ADM` | radio novo `P_RCP` ("Maintain RCOMP Mapping") |
 | `Y0000CO_COGS_ALV` | coluna `Company` no ALV / Excel |
@@ -21,21 +21,25 @@ de substituir o valor por planta através de uma tabela de Mapping.
 ## Regra (`GET_RCOMP`)
 Para cada linha de `GT_OUT` com `RCOMP` vazio:
 
-1. Busca `Y0000CO_COGS_RCP` por `BUKRS` + `WERKS`. Encontrou (e `RCOMP` preenchido): usa esse valor.
-2. Não encontrou: usa o `T001-RCOMP` original do `BUKRS`.
+1. Empresa em `GR_RCOMP_VKORG_BUKRS` (hoje só 0218) **e** linha com `VKORG`
+   preenchido: `TVKO` pelo `VKORG` → `BUKRS` da organização de vendas →
+   `T001-RCOMP` desse `BUKRS`.
+2. Demais casos (outras empresas, `VKORG` vazio, `VKORG` não encontrado na
+   `TVKO`): `T001-RCOMP` do `BUKRS` da própria linha (regra padrão).
 
-Exemplo de Mapping:
+O `VKORG` da linha vem da ordem de venda (`BSEG-VBEL2` → `VBAK-VKORG`),
+preenchido em `GET_AUX_DATA`. Linhas sem ordem de venda (ex.: PERIOD TOTAL)
+seguem a regra 2.
 
-| BUKRS | WERKS | RCOMP |
-|---|---|---|
-| 0218 | 9060 | 108 |
-| 0218 | 9200 | 44 |
+Na `Y0000CO_COGS` o `RCOMP` é gravado no formato original, sem zeros à
+esquerda (`108`, não `000108`).
 
-Na tabela de Mapping o valor fica no formato interno (`000108`, conversão ALPHA
-do `RCOMP_D`, mesmo formato da `T001`). Na `Y0000CO_COGS` o `RCOMP` é gravado no
-formato original, sem zeros à esquerda (`108`), venha do Mapping ou da `T001`.
+**Mudança de 18/11/2026:** a tabela de Mapping `Y0000CO_COGS_RCP`
+(BUKRS + WERKS → RCOMP) deixou de ser usada no cálculo. A opção de
+manutenção no `Y0000CO_COGS_ADMIN` continua no código, mas não tem mais efeito
+na COGS.
 
-## Manutenção do Mapping (`Y0000CO_COGS_ADMIN`, radio `P_RCP`)
+## Manutenção do Mapping (`Y0000CO_COGS_ADMIN`, radio `P_RCP`) - sem uso desde 18/11/2026
 - Abre a tela 9100 (tela de seleção definida no `SCR_ADM`) com um
   `CL_GUI_ALV_GRID` editável acoplado, mostrando a tabela inteira (não usa
   período/BUKRS/WERKS da tela de seleção).

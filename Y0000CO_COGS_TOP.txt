@@ -188,7 +188,7 @@ TYPES: BEGIN OF ty_out,
          bwart         TYPE mseg-bwart,
          bwtext        TYPE t156ht-btext,
 
-         rcomp         TYPE t001-rcomp, " Company (Mapping table Y0000CO_COGS_RCP or T001)
+         rcomp         TYPE t001-rcomp, " Company (T001-RCOMP, see GET_RCOMP)
 
 
 
@@ -207,9 +207,12 @@ TYPES: BEGIN OF ty_bp,
 *---------------------------------------------------------------------*
 * RCOMP - Company (T001-RCOMP) saved on every Y0000CO_COGS line
 *---------------------------------------------------------------------*
-* The mapping table Y0000CO_COGS_RCP (BUKRS + WERKS -> RCOMP) has
-* priority; without an entry there the original T001-RCOMP of the
-* company code is used. Both are cached by GET_RCOMP (F01).
+* Company codes in GR_RCOMP_VKORG_BUKRS (0218): when the line has a
+* sales organization, RCOMP comes from the company code of that sales
+* organization (TVKO-BUKRS -> T001-RCOMP). Every other line: T001-RCOMP
+* of its own company code. Both lookups are cached by GET_RCOMP (F01).
+* GT_RCOMP_MAP / GV_RCOMP_LOADED: no longer read by GET_RCOMP, only
+* cleared by the mapping maintenance of Y0000CO_COGS_ADMIN (F02).
 TYPES: BEGIN OF ty_rcomp_map,
          bukrs TYPE bukrs,
          werks TYPE werks_d,
@@ -218,12 +221,19 @@ TYPES: BEGIN OF ty_rcomp_map,
        BEGIN OF ty_rcomp_t001,
          bukrs TYPE bukrs,
          rcomp TYPE t001-rcomp,
-       END OF ty_rcomp_t001.
+       END OF ty_rcomp_t001,
+       BEGIN OF ty_rcomp_tvko,
+         vkorg TYPE tvko-vkorg,
+         bukrs TYPE tvko-bukrs,
+       END OF ty_rcomp_tvko.
 
 DATA: gt_rcomp_map    TYPE HASHED TABLE OF ty_rcomp_map
                       WITH UNIQUE KEY bukrs werks,
       gt_rcomp_t001   TYPE HASHED TABLE OF ty_rcomp_t001
                       WITH UNIQUE KEY bukrs,
+      gt_rcomp_tvko   TYPE HASHED TABLE OF ty_rcomp_tvko
+                      WITH UNIQUE KEY vkorg,
+      gr_rcomp_vkorg_bukrs TYPE RANGE OF bukrs, " filled in GET_RCOMP (0218)
       gv_rcomp_loaded TYPE abap_bool.
 
 * Maintenance of the mapping in Y0000CO_COGS_ADMIN (P_RCP, forms in F02)
