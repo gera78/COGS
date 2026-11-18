@@ -210,7 +210,8 @@ TYPES: BEGIN OF ty_bp,
 * Company codes in GR_RCOMP_VKORG_BUKRS (0218): when the line has a
 * sales organization, RCOMP comes from the company code of that sales
 * organization (TVKO-BUKRS -> T001-RCOMP). Every other line: T001-RCOMP
-* of its own company code. Both lookups are cached by GET_RCOMP (F01).
+* of its own company code. Total lines (PT, PC) of these company codes
+* stay without RCOMP. Both lookups are cached by GET_RCOMP (F01).
 * GT_RCOMP_MAP / GV_RCOMP_LOADED: no longer read by GET_RCOMP, only
 * cleared by the mapping maintenance of Y0000CO_COGS_ADMIN (F02).
 TYPES: BEGIN OF ty_rcomp_map,

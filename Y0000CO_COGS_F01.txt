@@ -45,6 +45,7 @@
 *  6. GET_RCOMP (end of GET_AUX_DATA) fills the Company (RCOMP) of
 *     every line: for 0218 with VKORG, T001 of the sales organization's
 *     company code (TVKO); otherwise T001 of the line's company code.
+*     Total lines (PT, PC) of 0218 stay without RCOMP.
 *
 *  Important technical notes from development:
 *  - Only reads ACDOCA where RLDNR = '0L' (leading ledger).
@@ -1824,6 +1825,9 @@ ENDFORM.
 *&    (TVKO-BUKRS), then its T001-RCOMP.
 *& 2. Every other line (other company codes, no VKORG, VKORG not found
 *&    in TVKO): T001-RCOMP of the line's own company code.
+*& Total lines (PT, PC) of the company codes in GR_RCOMP_VKORG_BUKRS are
+*& left empty: they add up items of different sales organizations,
+*& which can have different RCOMPs.
 *& Called at the end of GET_AUX_DATA, after VKORG is filled (VBAK).
 *& Lines that already carry a RCOMP (read back from Y0000CO_COGS) are
 *& kept as saved.
@@ -1844,6 +1848,11 @@ FORM get_rcomp.
   ENDIF.
 
   LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_out>) WHERE rcomp IS INITIAL.
+
+    " 0218: only item lines - a total can mix several RCOMPs
+    IF <fs_out>-bukrs IN gr_rcomp_vkorg_bukrs AND <fs_out>-type <> 'IT'.
+      CONTINUE.
+    ENDIF.
 
     lv_bukrs = <fs_out>-bukrs.
 

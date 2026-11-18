@@ -27,9 +27,13 @@ Para cada linha de `GT_OUT` com `RCOMP` vazio:
 2. Demais casos (outras empresas, `VKORG` vazio, `VKORG` não encontrado na
    `TVKO`): `T001-RCOMP` do `BUKRS` da própria linha (regra padrão).
 
+Linhas de total da 0218 (`TYPE` = `PT` e `PC`) ficam **sem** `RCOMP`: o
+total junta itens de organizações de vendas diferentes, que podem ter `RCOMP`
+diferentes. Nas demais empresas os totais seguem a regra 2.
+
 O `VKORG` da linha vem da ordem de venda (`BSEG-VBEL2` → `VBAK-VKORG`),
-preenchido em `GET_AUX_DATA`. Linhas sem ordem de venda (ex.: PERIOD TOTAL)
-seguem a regra 2.
+preenchido em `GET_AUX_DATA`. Linhas de item sem ordem de venda seguem a
+regra 2.
 
 Na `Y0000CO_COGS` o `RCOMP` é gravado no formato original, sem zeros à
 esquerda (`108`, não `000108`).
