@@ -1,6 +1,6 @@
 *----------------------------------------------------------------------*
-* Description : One-off helper - creates the DDIC objects of the
-*                Company (RCOMP) change (COGS)
+* Description : One-off helper - adds the field RCOMP (Company) to the
+*                COGS tables
 *----------------------------------------------------------------------*
 * ABAP Name     : Y0000CO_COGS_RCOMP_DDIC
 * Author        : AMORIMM
@@ -8,61 +8,43 @@
 *----------------------------------------------------------------------*
 *  Run in the DEVELOPMENT system only.
 *
-*   1. Creates the mapping table Y0000CO_COGS_RCP
-*      (MANDT, BUKRS, WERKS -> RCOMP).
-*   2. Adds the field RCOMP (data element RCOMP_D, as T001-RCOMP) to
+*   1. Adds the field RCOMP (data element RCOMP_D, as T001-RCOMP) to
 *      Y0000CO_COGS right after MATNR (first field after the key) and
 *      to the end of Y0000CO_COGS_DEL. If Y0000CO_COGS already has the
 *      field in another position, it is moved to after MATNR.
-*   3. Activates everything, objects recorded in P_TRKORR.
+*   2. Activates both tables, recorded in P_TRKORR.
 *
-*  Safe to run more than once: an existing table / field in the right
-*  position is skipped.
+*  Safe to run more than once: a field already in the right position is
+*  skipped.
 *  P_TEST = 'X' only lists what would be done.
 *  If a table activation returns RC 8 (database adjustment needed),
 *  finish it in SE14 ("Activate and adjust database", keep data).
 *
-*  The mapping is maintained in Y0000CO_COGS_ADMIN (radio button
-*  "Maintain RCOMP Mapping"), so no table maintenance generator / SM30
-*  dialog is needed.
-*
 *  Selection texts:
-*    P_DEVC 'Package (new table)'  P_TRKORR 'Transport request'
-*    P_TEST 'Test run (no changes)'
+*    P_TRKORR 'Transport request'  P_TEST 'Test run (no changes)'
 *----------------------------------------------------------------------*
 REPORT y0000co_cogs_rcomp_ddic.
 
-CONSTANTS: gc_map_table TYPE tabname   VALUE 'Y0000CO_COGS_RCP',
-           gc_fieldname TYPE fieldname VALUE 'RCOMP',
+CONSTANTS: gc_fieldname TYPE fieldname VALUE 'RCOMP',
            gc_rollname  TYPE rollname  VALUE 'RCOMP_D'.
 
 DATA: gv_error TYPE abap_bool.
 
-PARAMETERS: p_devc   TYPE devclass OBLIGATORY,
-            p_trkorr TYPE trkorr,
+PARAMETERS: p_trkorr TYPE trkorr,
             p_test   AS CHECKBOX DEFAULT 'X'.
-
-INITIALIZATION.
-  " Default package = package of Y0000CO_COGS
-  SELECT SINGLE devclass FROM tadir
-    WHERE pgmid = 'R3TR' AND object = 'TABL' AND obj_name = 'Y0000CO_COGS'
-    INTO @p_devc.
 
 START-OF-SELECTION.
 
-  IF p_test = abap_false AND p_devc <> '$TMP' AND p_trkorr IS INITIAL.
-    MESSAGE 'Enter the transport request (or use package $TMP)' TYPE 'S'
-      DISPLAY LIKE 'E'.
+  IF p_test = abap_false AND p_trkorr IS INITIAL.
+    MESSAGE 'Enter the transport request' TYPE 'S' DISPLAY LIKE 'E'.
     RETURN.
   ENDIF.
 
   DATA(lv_mode) = COND string( WHEN p_test = abap_true THEN `RCOMP DDIC - TEST RUN`
                                ELSE `RCOMP DDIC - UPDATE RUN` ).
   WRITE: / lv_mode,
-         / 'Package:', p_devc, 'Request:', p_trkorr.
+         / 'Request:', p_trkorr.
   ULINE.
-
-  PERFORM create_map_table.
 
   PERFORM extend_table USING 'Y0000CO_COGS'     'MATNR'.
   PERFORM extend_table USING 'Y0000CO_COGS_DEL' ''.
@@ -73,127 +55,6 @@ START-OF-SELECTION.
   ELSE.
     WRITE: / 'Finished.'.
   ENDIF.
-
-*&---------------------------------------------------------------------*
-*& FORM create_map_table - Mapping table Y0000CO_COGS_RCP
-*&---------------------------------------------------------------------*
-FORM create_map_table.
-
-  DATA: ls_dd02v TYPE dd02v,
-        ls_dd09l TYPE dd09l,
-        lt_dd03p TYPE STANDARD TABLE OF dd03p,
-        lv_rc    TYPE sy-subrc.
-
-  SELECT SINGLE tabname FROM dd02l
-    WHERE tabname = @gc_map_table
-    INTO @DATA(lv_exists).
-  IF sy-subrc = 0.
-    WRITE: / 'TABL', gc_map_table, 'already exists - skipped'.
-    RETURN.
-  ENDIF.
-
-  IF p_test = abap_true.
-    WRITE: / 'TABL', gc_map_table, 'would be created (MANDT, BUKRS, WERKS -> RCOMP)'.
-    RETURN.
-  ENDIF.
-
-  ls_dd02v-tabname    = gc_map_table.
-  ls_dd02v-ddlanguage = sy-langu.
-  ls_dd02v-tabclass   = 'TRANSP'.
-  ls_dd02v-clidep     = abap_true.
-  ls_dd02v-contflag   = 'A'.          " same delivery class as the other COGS tables
-  ls_dd02v-mainflag   = abap_true.    " display/maintenance allowed (SM30)
-  ls_dd02v-exclass    = '1'.          " cannot be enhanced
-  ls_dd02v-ddtext     = 'COGS - Company (RCOMP) Mapping per Plant'.
-
-  ls_dd09l-tabname    = gc_map_table.
-  ls_dd09l-tabkat     = '0'.
-  ls_dd09l-tabart     = 'APPL2'.
-  ls_dd09l-bufallow   = 'N'.
-
-  PERFORM add_field USING gc_map_table 'MANDT' 'MANDT'     abap_true  CHANGING lt_dd03p.
-  PERFORM add_field USING gc_map_table 'BUKRS' 'BUKRS'     abap_true  CHANGING lt_dd03p.
-  PERFORM add_field USING gc_map_table 'WERKS' 'WERKS_D'   abap_true  CHANGING lt_dd03p.
-  PERFORM add_field USING gc_map_table 'RCOMP' gc_rollname abap_false CHANGING lt_dd03p.
-
-  CHECK gv_error = abap_false.
-
-  PERFORM corr_insert USING 'TABL' gc_map_table p_devc CHANGING lv_rc.
-  CHECK lv_rc = 0.
-
-  CALL FUNCTION 'DDIF_TABL_PUT'
-    EXPORTING
-      name              = gc_map_table
-      dd02v_wa          = ls_dd02v
-      dd09l_wa          = ls_dd09l
-    TABLES
-      dd03p_tab         = lt_dd03p
-    EXCEPTIONS
-      tabl_not_found    = 1
-      name_inconsistent = 2
-      tabl_inconsistent = 3
-      put_failure       = 4
-      put_refused       = 5
-      OTHERS            = 6.
-  IF sy-subrc <> 0.
-    WRITE: / 'TABL', gc_map_table, 'PUT failed, subrc', sy-subrc.
-    gv_error = abap_true.
-    RETURN.
-  ENDIF.
-
-  CALL FUNCTION 'DDIF_TABL_ACTIVATE'
-    EXPORTING
-      name        = gc_map_table
-      auth_chk    = abap_true
-    IMPORTING
-      rc          = lv_rc
-    EXCEPTIONS
-      not_found   = 1
-      put_failure = 2
-      OTHERS      = 3.
-  IF sy-subrc <> 0 OR lv_rc > 4.
-    WRITE: / 'TABL', gc_map_table, 'saved but activation returned rc', lv_rc,
-             '- finish in SE11'.
-    gv_error = abap_true.
-  ELSE.
-    WRITE: / 'TABL', gc_map_table, 'created and activated',
-           / '     -> maintain the entries in Y0000CO_COGS_ADMIN (Maintain RCOMP Mapping)'.
-  ENDIF.
-
-ENDFORM.
-
-*&---------------------------------------------------------------------*
-*& FORM add_field - one field of the new table, typed by data element
-*&---------------------------------------------------------------------*
-FORM add_field USING    pv_table    TYPE csequence
-                        pv_field    TYPE csequence
-                        pv_rollname TYPE csequence
-                        pv_key      TYPE abap_bool
-               CHANGING pt_dd03p    TYPE STANDARD TABLE.
-
-  DATA: ls_new TYPE dd03p.
-
-  ls_new-tabname    = pv_table.
-  ls_new-fieldname  = pv_field.
-  ls_new-ddlanguage = sy-langu.
-  ls_new-position   = lines( pt_dd03p ) + 1.
-  ls_new-rollname   = pv_rollname.
-  ls_new-comptype   = 'E'.
-  ls_new-keyflag    = pv_key.
-  ls_new-notnull    = pv_key.
-
-  SELECT SINGLE datatype, leng, decimals FROM dd04l
-    WHERE rollname = @ls_new-rollname AND as4local = 'A'
-    INTO (@ls_new-datatype, @ls_new-leng, @ls_new-decimals).
-  IF sy-subrc <> 0.
-    WRITE: / 'TABL', pv_table, pv_field, 'data element', pv_rollname, 'not active'.
-    gv_error = abap_true.
-    RETURN.
-  ENDIF.
-
-  APPEND ls_new TO pt_dd03p.
-
-ENDFORM.
 
 *&---------------------------------------------------------------------*
 *& FORM extend_table - adds (or moves) RCOMP and activates
@@ -367,7 +228,7 @@ ENDFORM.
 
 *&---------------------------------------------------------------------*
 *& FORM corr_insert - records the object in P_TRKORR (and, for a new
-*& object, creates its TADIR entry in P_DEVC)
+*& object, creates its TADIR entry in PV_DEVCLASS)
 *&---------------------------------------------------------------------*
 FORM corr_insert USING    pv_type     TYPE csequence
                           pv_name     TYPE csequence

@@ -37,10 +37,8 @@
 *  1. CHECK_PARAM_ADM validates the selection screen (BUKRS/WERKS required
 *     in Admin, except in chained/background/debug modes).
 *  2. Based on the selected radio button
-*     (P_USERMD/P_DBUG/P_SAVE/P_DEL/P_REF/P_VAL/P_RCP), dispatches to
-*     the matching EXECUTE_* or DISPATCH_VALIDATION_ONLY form. P_RCP
-*     opens the maintenance of the mapping table Y0000CO_COGS_RCP (Company
-*     RCOMP per BUKRS/WERKS) and skips CHECK_PARAM_ADM.
+*     (P_USERMD/P_DBUG/P_SAVE/P_DEL/P_REF/P_VAL), dispatches to the
+*     matching EXECUTE_* or DISPATCH_VALIDATION_ONLY form.
 *  3. Each mode reuses the shared calculation engine (F01) and persistence
 *     layer (F02) as needed.
 *  4. CHECK_JOB_EXECUTION runs at the end to continue a chained background
@@ -71,29 +69,9 @@ INCLUDE y0000co_cogs_f02.
 
 INITIALIZATION.
 
-  " Text of the new radio button, set here so that no selection text
-  " has to be created by hand
-  %_p_rcp_%_app_%-text = 'Maintain RCOMP Mapping'.
-
 AT SELECTION-SCREEN.
 
-  " Screen 9100 = maintenance of the mapping (P_RCP): F8 saves
-  IF sy-dynnr = '9100'.
-    PERFORM rcomp_pai.
-  ENDIF.
-
-AT SELECTION-SCREEN ON EXIT-COMMAND.
-
-  IF sy-dynnr = '9100'.
-    PERFORM rcomp_exit_command.
-  ENDIF.
-
 AT SELECTION-SCREEN OUTPUT.
-
-  " Screen 9100: creates the editable grid of the mapping
-  IF sy-dynnr = '9100'.
-    PERFORM rcomp_pbo.
-  ENDIF.
 
   INCLUDE y0000co_cogs_sso_adm.
 
@@ -102,10 +80,7 @@ AT SELECTION-SCREEN OUTPUT.
 *---------------------------------------------------------------------*
 START-OF-SELECTION.
 
-  " The mapping maintenance needs no period / BUKRS / WERKS
-  IF p_rcp = abap_false.
-    PERFORM check_param_adm.
-  ENDIF.
+  PERFORM check_param_adm.
 
   CASE abap_true.
 
@@ -126,9 +101,6 @@ START-OF-SELECTION.
 
     WHEN p_val.
       PERFORM dispatch_validation_only.
-
-    WHEN p_rcp.
-      PERFORM execute_rcomp_maintenance.
 
 
   ENDCASE.

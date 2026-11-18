@@ -27,10 +27,7 @@
 *  Not run directly - always used as a shared INCLUDE.
 *
 *  Main Steps
-*  1. Radio group RX1 - P_SAVE/P_DBUG/P_USERMD/P_DEL/P_REF/P_VAL/P_RCP.
-*     P_RCP (maintenance of the mapping table Y0000CO_COGS_RCP) has no
-*     parameter block; its text is set in INITIALIZATION of
-*     Y0000CO_COGS_ADMIN.
+*  1. Radio group RX1 - P_SAVE/P_DBUG/P_USERMD/P_DEL/P_REF/P_VAL.
 *  2. Per-mode parameter blocks: BX_SAVE (P_CONFS/P_IGPER/P_DISP2), BX_DEL
 *     (P_BKP/P_CONFD), BX_REF (P_REFCUR/P_REFAVG/P_REFCLS/P_CONFR), BX_DBG
 *     (P_DBG/P_DBGDEL/P_DBGALL/P_DBGSAV), BX_VAL
@@ -56,8 +53,7 @@ SELECTION-SCREEN BEGIN OF BLOCK bx02 WITH FRAME TITLE TEXT-x02.
     p_usermd RADIOBUTTON GROUP rx1,
     p_del    RADIOBUTTON GROUP rx1,
     p_ref    RADIOBUTTON GROUP rx1,
-    p_val    RADIOBUTTON GROUP rx1,
-    p_rcp    RADIOBUTTON GROUP rx1. " Maintain RCOMP Mapping (Y0000CO_COGS_RCP)
+    p_val    RADIOBUTTON GROUP rx1.
 
   SELECTION-SCREEN BEGIN OF BLOCK bx_save WITH FRAME TITLE TEXT-x03.
     PARAMETERS:
@@ -113,13 +109,3 @@ PARAMETERS:
 *  p_valchk TYPE char1 NO-DISPLAY,
 *  p_prcdif TYPE p DECIMALS 2 NO-DISPLAY,
 *  p_valtol TYPE p DECIMALS 2 NO-DISPLAY.
-
-*---------------------------------------------------------------------*
-* Screen 9100 - maintenance of the mapping table Y0000CO_COGS_RCP (P_RCP)
-*---------------------------------------------------------------------*
-* Only a title and a help line; the editable grid is docked on it by
-* RCOMP_PBO (Y0000CO_COGS_F02). RCP_TIT / RCP_TXT are filled by
-* EXECUTE_RCOMP_MAINTENANCE.
-SELECTION-SCREEN BEGIN OF SCREEN 9100 TITLE rcp_tit.
-  SELECTION-SCREEN COMMENT /1(79) rcp_txt.
-SELECTION-SCREEN END OF SCREEN 9100.

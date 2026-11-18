@@ -212,14 +212,7 @@ TYPES: BEGIN OF ty_bp,
 * organization (TVKO-BUKRS -> T001-RCOMP). Every other line: T001-RCOMP
 * of its own company code. Total lines (PT, PC) of these company codes
 * stay without RCOMP. Both lookups are cached by GET_RCOMP (F01).
-* GT_RCOMP_MAP / GV_RCOMP_LOADED: no longer read by GET_RCOMP, only
-* cleared by the mapping maintenance of Y0000CO_COGS_ADMIN (F02).
-TYPES: BEGIN OF ty_rcomp_map,
-         bukrs TYPE bukrs,
-         werks TYPE werks_d,
-         rcomp TYPE t001-rcomp,
-       END OF ty_rcomp_map,
-       BEGIN OF ty_rcomp_t001,
+TYPES: BEGIN OF ty_rcomp_t001,
          bukrs TYPE bukrs,
          rcomp TYPE t001-rcomp,
        END OF ty_rcomp_t001,
@@ -228,23 +221,11 @@ TYPES: BEGIN OF ty_rcomp_map,
          bukrs TYPE tvko-bukrs,
        END OF ty_rcomp_tvko.
 
-DATA: gt_rcomp_map    TYPE HASHED TABLE OF ty_rcomp_map
-                      WITH UNIQUE KEY bukrs werks,
-      gt_rcomp_t001   TYPE HASHED TABLE OF ty_rcomp_t001
+DATA: gt_rcomp_t001   TYPE HASHED TABLE OF ty_rcomp_t001
                       WITH UNIQUE KEY bukrs,
       gt_rcomp_tvko   TYPE HASHED TABLE OF ty_rcomp_tvko
                       WITH UNIQUE KEY vkorg,
-      gr_rcomp_vkorg_bukrs TYPE RANGE OF bukrs, " filled in GET_RCOMP (0218)
-      gv_rcomp_loaded TYPE abap_bool.
-
-* Maintenance of the mapping in Y0000CO_COGS_ADMIN (P_RCP, forms in F02)
-TYPES: ty_rcp_tab TYPE STANDARD TABLE OF y0000co_cogs_rcp WITH DEFAULT KEY.
-
-DATA: gt_rcp_alv  TYPE ty_rcp_tab,  " lines shown / edited in the grid
-      gt_rcp_db   TYPE ty_rcp_tab,  " lines as last read / saved
-      gv_rcp_edit TYPE abap_bool,   " change mode (table locked by us)
-      go_rcp_dock TYPE REF TO cl_gui_docking_container,
-      go_rcp_grid TYPE REF TO cl_gui_alv_grid.
+      gr_rcomp_vkorg_bukrs TYPE RANGE OF bukrs. " filled in GET_RCOMP (0218)
 
 DATA: gt_acdoca     TYPE STANDARD TABLE OF ty_acdoca,
       gt_acdoca_frl TYPE STANDARD TABLE OF ty_acdoca,
