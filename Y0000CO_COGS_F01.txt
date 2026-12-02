@@ -11,7 +11,8 @@
 *----------------------------------------------------------------------*
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
-*                                                                      *
+*  02.12.2026 AMORIMM                    VBEL2 read from BSEG with the *
+*                                        full key (BUZEI), as FXCHK    *
 *----------------------------------------------------------------------*
 
 
@@ -1931,6 +1932,7 @@ FORM get_aux_data.
            bukrs TYPE bseg-bukrs,
            belnr TYPE bseg-belnr,
            gjahr TYPE bseg-gjahr,
+           buzei TYPE bseg-buzei,
            vbel2 TYPE bseg-vbel2,
          END OF ty_bseg_light.
 
@@ -1950,6 +1952,9 @@ FORM get_aux_data.
 
   DATA lt_bseg TYPE STANDARD TABLE OF ty_bseg_light.
 
+  DATA lt_bseg_hash TYPE HASHED TABLE OF ty_bseg_light
+        WITH UNIQUE KEY bukrs belnr gjahr buzei.
+
   DATA lt_vbeln TYPE SORTED TABLE OF vbak-vbeln
          WITH UNIQUE KEY table_line.
 
@@ -1964,28 +1969,37 @@ FORM get_aux_data.
 
   CHECK gt_out IS NOT INITIAL.
 
-  SELECT bukrs belnr gjahr vbel2
+  " VBEL2 is read from the BSEG line of the ACDOCA line itself (full
+  " key BUKRS/BELNR/GJAHR/BUZEI), the same rule used by the FX check
+  " report Y0000CO_COGS_FXCHK. Before, BUZEI was not part of the key
+  " and the sales document came from an arbitrary line of the
+  " accounting document (blank or wrong when the lines differ).
+  SELECT bukrs belnr gjahr buzei vbel2
     FROM bseg
     INTO CORRESPONDING FIELDS OF TABLE lt_bseg
     FOR ALL ENTRIES IN gt_out
     WHERE bukrs = gt_out-bukrs
       AND belnr = gt_out-belnr
-      AND gjahr = gt_out-gjahr.
+      AND gjahr = gt_out-gjahr
+      AND buzei = gt_out-buzei.
 
-
-
-  SORT lt_bseg BY bukrs belnr gjahr.
+  SORT lt_bseg BY bukrs belnr gjahr buzei.
+  DELETE ADJACENT DUPLICATES FROM lt_bseg
+    COMPARING bukrs belnr gjahr buzei.
+  lt_bseg_hash = lt_bseg.
+  FREE lt_bseg.
 
   LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_out>).
-    READ TABLE lt_bseg ASSIGNING FIELD-SYMBOL(<fs_bseg>)
-      WITH KEY bukrs = <fs_out>-bukrs
-               belnr = <fs_out>-belnr
-               gjahr = <fs_out>-gjahr.
-
 
     IF <fs_out>-type_rec  = 'PT'.
       <fs_out>-maktx  = 'PERIOD TOTAL'.
     ENDIF.
+
+    READ TABLE lt_bseg_hash ASSIGNING FIELD-SYMBOL(<fs_bseg>)
+      WITH TABLE KEY bukrs = <fs_out>-bukrs
+                     belnr = <fs_out>-belnr
+                     gjahr = <fs_out>-gjahr
+                     buzei = <fs_out>-buzei.
 
     IF sy-subrc = 0.
       <fs_out>-vbel2 = <fs_bseg>-vbel2.
