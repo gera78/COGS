@@ -72,7 +72,15 @@ FORM add_avg.
 
   IF gv_avg IS NOT INITIAL.
 
-    IF  gv_blart = 'WE' .
+    " WL EXCEPTION: this was the actual final gate blocking AVG for
+    " BUKRS 0147 / WERKS 1472 - GET_DATA_AVG and GET_RATEIO already
+    " let the WL row through, but this hardcoded WE-only check still
+    " discarded it before APPEND GS_AVG TO GT_AVG. A WL document only
+    " sets GV_VL_WRX (see GET_BLART_WA_BSX) - BSV/PRD/FR1/FR3/SER stay
+    " zero - so the % math below naturally resolves to 100% GR, 0% on
+    " the rest, which is correct: a stock-transfer document carries no
+    " freight/service/GR-IR cost-component split to divide.
+    IF  gv_blart = 'WE' OR gv_blart = 'WL' .
 
 
       IF gv_mlptyp <> 'VL' AND gv_mlptyp <> 'BL' .
@@ -3210,6 +3218,39 @@ FORM get_data_avg.
       AND matnr  IN @s_matnr
     GROUP BY rbukrs, werks, matnr.
 
+  " ---------------------------------------------------------------
+  " WL EXCEPTION (positive sign): same fallback as
+  " BUILD_CURRENCY_REFERENCE - plants that only receive stock via
+  " stock transfer (BLART = 'WL') never have a WE, so LT_FIRST_WE
+  " above comes back empty for them (confirmed for BUKRS 0147 /
+  " WERKS 1472). Only fills in materials NOT already found via WE.
+  " ---------------------------------------------------------------
+  DATA: lt_first_wl TYPE STANDARD TABLE OF ty_first_we_key.
+
+  SELECT rbukrs, werks, matnr, MIN( timestamp ) AS timestamp
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_first_wl
+    WHERE rldnr  = '0L'
+      AND blart  = 'WL'
+      AND hsl    >= 0
+      AND rbukrs IN @s_bukrs
+      AND werks  IN @s_werks
+      AND matnr  IN @s_matnr
+    GROUP BY rbukrs, werks, matnr.
+
+  IF lt_first_wl[] IS NOT INITIAL.
+
+    LOOP AT lt_first_we INTO DATA(ls_we_key).
+      DELETE lt_first_wl
+        WHERE rbukrs = ls_we_key-rbukrs
+          AND werks  = ls_we_key-werks
+          AND matnr  = ls_we_key-matnr.
+    ENDLOOP.
+
+    APPEND LINES OF lt_first_wl TO lt_first_we.
+
+  ENDIF.
+
   CHECK lt_first_we[] IS NOT INITIAL.
 
   " ---- excludes materials already cached in Y0000CO_COGS_AVG ----
@@ -3258,7 +3299,12 @@ FORM get_data_avg.
       AND werks     = @lt_first_we-werks
       AND matnr     = @lt_first_we-matnr
       AND timestamp = @lt_first_we-timestamp
-      AND blart     = 'WE'.
+      AND blart     IN ( 'WE', 'WL' ).
+  " LT_FIRST_WE can now hold a WL-sourced key (see the WL EXCEPTION
+  " block above) - the exact RBUKRS+WERKS+MATNR+TIMESTAMP match
+  " already pins down the right document, BLART IN ('WE','WL') just
+  " lets that specific row come back regardless of which of the two
+  " sources found it.
 
 
   SORT gt_acdoca BY rbukrs werks matnr ktosl buzei.
@@ -4367,8 +4413,15 @@ FORM get_rateio.
     DATA(gt_acdoca_aux) = gt_acdoca[].
 
 
+    " WL EXCEPTION: GET_DATA_AVG can now feed a row sourced from a
+    " positive-sign WL document (see the WL EXCEPTION block there) -
+    " this filter used to hardcode WE only, which silently discarded
+    " that row again right here, so no % was ever discovered for a
+    " material whose only entry point is WL (confirmed empty AVG for
+    " BUKRS 0147 / WERKS 1472 even after the GET_DATA_AVG fix).
     DELETE gt_acdoca
-     WHERE blart <> 'WE'.
+     WHERE blart <> 'WE'
+       AND blart <> 'WL'.
 
     SORT gt_acdoca BY rbukrs werks matnr timestamp .
 
