@@ -353,6 +353,7 @@ FORM build_currency_reference.
 
   DATA: lt_existing TYPE ty_mat_tab,
         lt_distinct TYPE STANDARD TABLE OF ty_currency_key,
+        lt_wl_fb    TYPE STANDARD TABLE OF ty_currency_key,
         lt_single   TYPE ty_cur_tab,
         lt_multi    TYPE ty_mat_tab,
         lt_resolved TYPE ty_cur_tab.
@@ -381,6 +382,47 @@ FORM build_currency_reference.
         AND werks = ls_existing-werks
         AND matnr = ls_existing-matnr.
   ENDLOOP.
+
+  " ---------------------------------------------------------------
+  " WL EXCEPTION (positive sign): plants that receive stock only via
+  " stock transfer (BLART = 'WL') never have a WE/WN, so the SELECT
+  " above never finds them - that was the root cause confirmed for
+  " BUKRS 0147 / WERKS 1472. Only applied to BUKRS+WERKS+MATNR keys
+  " that found NOTHING via WE/WN above (lt_distinct), so it never
+  " overrides/duplicates a material that already has a normal WE.
+  " ---------------------------------------------------------------
+  SELECT DISTINCT rbukrs AS bukrs, werks, matnr, rwcur
+    FROM acdoca
+    INTO TABLE @lt_wl_fb
+    WHERE rbukrs  IN @s_bukrs
+      AND werks   IN @s_werks
+      AND matnr   IN @s_matnr
+      AND blart   = 'WL'
+      AND hsl     >= 0
+      AND mlptyp <> 'VL'
+      AND mlptyp <> 'BL'
+      AND mlptyp <> ''.
+
+  LOOP AT lt_existing INTO DATA(ls_existing_wl).
+    DELETE lt_wl_fb
+      WHERE bukrs = ls_existing_wl-bukrs
+        AND werks = ls_existing_wl-werks
+        AND matnr = ls_existing_wl-matnr.
+  ENDLOOP.
+
+  LOOP AT lt_distinct INTO DATA(ls_we_covered).
+    DELETE lt_wl_fb
+      WHERE bukrs = ls_we_covered-bukrs
+        AND werks = ls_we_covered-werks
+        AND matnr = ls_we_covered-matnr.
+  ENDLOOP.
+
+  " NOTE: LT_WL_FB is left with one row per DISTINCT currency still
+  " (same shape as LT_DISTINCT coming from WE/WN) - not collapsed to
+  " a single row per material here, so a material with more than one
+  " currency via WL still goes through the same LV_COUNT grouping/
+  " RESOLVE_FIRST_CURRENCY path below as a WE/WN material would.
+  APPEND LINES OF lt_wl_fb TO lt_distinct.
 
   CHECK lt_distinct[] IS NOT INITIAL.
 
@@ -431,49 +473,80 @@ ENDFORM.
 
 FORM build_family_reference.
 
-  TYPES: BEGIN OF ty_doc_key,
-           bukrs   TYPE bukrs,
-           belnr   TYPE acdoca-belnr,
-           gjahr   TYPE acdoca-gjahr,
-           awitgrp TYPE acdoca-awitgrp,
-         END OF ty_doc_key.
-
   TYPES: BEGIN OF ty_wm,
            werks TYPE werks_d,
            matnr TYPE matnr,
          END OF ty_wm.
 
-  DATA: lt_v_matnr  TYPE STANDARD TABLE OF ty_wm,
-        lt_vas_docs TYPE STANDARD TABLE OF ty_doc_key,
-        lt_new_fam  TYPE STANDARD TABLE OF y0000co_cogs_fam.
+  TYPES: BEGIN OF ty_doc_line,
+           rbukrs  TYPE acdoca-rbukrs,
+           werks   TYPE acdoca-werks,
+           matnr   TYPE acdoca-matnr,
+           belnr   TYPE acdoca-belnr,
+           gjahr   TYPE acdoca-gjahr,
+           awitgrp TYPE acdoca-awitgrp,
+         END OF ty_doc_line.
 
-  " V-roots already classified, straight from gt_result - no new SELECT
-  LOOP AT gt_result INTO DATA(ls_result_v) WHERE type_rec = 'V'.
-    APPEND VALUE ty_wm( werks = ls_result_v-werks matnr = ls_result_v-matnr ) TO lt_v_matnr.
-  ENDLOOP.
+  TYPES: BEGIN OF ty_doc_key,
+           rbukrs  TYPE acdoca-rbukrs,
+           belnr   TYPE acdoca-belnr,
+           gjahr   TYPE acdoca-gjahr,
+           awitgrp TYPE acdoca-awitgrp,
+         END OF ty_doc_key.
+
+  DATA: lt_v_matnr   TYPE STANDARD TABLE OF ty_wm,
+        lt_root_cand TYPE STANDARD TABLE OF ty_doc_line,
+        lt_vas_docs  TYPE STANDARD TABLE OF ty_doc_key,
+        lt_doc_lines TYPE STANDARD TABLE OF ty_doc_line,
+        lt_new_fam   TYPE STANDARD TABLE OF y0000co_cogs_fam.
+
+  " FIXED (2026-12): this FORM used to read GT_RESULT/GT_ACDOCA, but
+  " GET_DATA_REF (called right before, by
+  " BUILD_CLASSIFICATION_REFERENCE, in the same BUILD_REFERENCE_DATA
+  " 'CLS' flow) never populates GT_ACDOCA - it only fills GT_RESULT
+  " with the summarized classification. So this FORM always found
+  " nothing here, for every BUKRS/WERKS - confirmed empty in
+  " Y0000CO_COGS_FAM system-wide, not specific to any one plant.
+  " Reads straight from Y0000CO_COGS_CLS (just persisted a moment ago
+  " by BUILD_CLASSIFICATION_REFERENCE, in this same execution) and
+  " ACDOCA instead, so it no longer depends on an in-memory table
+  " this call chain never fills.
+
+  SELECT werks, matnr
+    FROM y0000co_cogs_cls
+    INTO CORRESPONDING FIELDS OF TABLE @lt_v_matnr
+    WHERE bukrs    IN @s_bukrs
+      AND werks    IN @s_werks
+      AND matnr    IN @s_matnr
+      AND type_rec = 'V'.
 
   SORT lt_v_matnr BY werks matnr.
   DELETE ADJACENT DUPLICATES FROM lt_v_matnr COMPARING werks matnr.
 
   CHECK lt_v_matnr[] IS NOT INITIAL.
 
-  " documents where a V appears as the root - straight from gt_acdoca,
-  " already loaded in memory
-  LOOP AT gt_acdoca INTO DATA(ls_acdoca_v).
+  " V-root candidate rows: same root marker used by GET_DATA_REF
+  " (AWITGRP = AWITEM), restricted to the materials Y0000CO_COGS_CLS
+  " already confirmed as 'V'.
+  SELECT rbukrs, werks, matnr, belnr, gjahr, awitgrp
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_root_cand
+    FOR ALL ENTRIES IN @lt_v_matnr
+    WHERE rldnr          = '0L'
+      AND rbukrs         IN @s_bukrs
+      AND werks          = @lt_v_matnr-werks
+      AND matnr          = @lt_v_matnr-matnr
+      AND acdoca~awitgrp = acdoca~awitem.
 
-    READ TABLE lt_v_matnr TRANSPORTING NO FIELDS
-      WITH KEY werks = ls_acdoca_v-werks matnr = ls_acdoca_v-matnr
-      BINARY SEARCH.
+  CHECK lt_root_cand[] IS NOT INITIAL.
 
-    CHECK sy-subrc = 0.
-
+  LOOP AT lt_root_cand INTO DATA(ls_root_cand).
     APPEND VALUE ty_doc_key(
-      bukrs   = ls_acdoca_v-rbukrs
-      belnr   = ls_acdoca_v-belnr
-      gjahr   = ls_acdoca_v-gjahr
-      awitgrp = ls_acdoca_v-awitgrp
+      rbukrs  = ls_root_cand-rbukrs
+      belnr   = ls_root_cand-belnr
+      gjahr   = ls_root_cand-gjahr
+      awitgrp = ls_root_cand-awitgrp
     ) TO lt_vas_docs.
-
   ENDLOOP.
 
   SORT lt_vas_docs.
@@ -481,27 +554,30 @@ FORM build_family_reference.
 
   CHECK lt_vas_docs[] IS NOT INITIAL.
 
-  " for each gt_acdoca row that belongs to a VAS document,
-  " builds the item-root pair - again, no new SELECT, just a LOOP
-  " over the table already loaded
-  LOOP AT gt_acdoca INTO DATA(ls_acdoca_item).
+  " every other line inside each of those document groups - the
+  " item/root pair is only kept further below, when the material
+  " actually differs from the root (same rule as before).
+  SELECT rbukrs, werks, matnr, belnr, gjahr, awitgrp
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_doc_lines
+    FOR ALL ENTRIES IN @lt_vas_docs
+    WHERE rldnr   = '0L'
+      AND rbukrs  = @lt_vas_docs-rbukrs
+      AND belnr   = @lt_vas_docs-belnr
+      AND gjahr   = @lt_vas_docs-gjahr
+      AND awitgrp = @lt_vas_docs-awitgrp.
 
-    READ TABLE lt_vas_docs TRANSPORTING NO FIELDS
-      WITH KEY bukrs   = ls_acdoca_item-rbukrs
-               belnr   = ls_acdoca_item-belnr
-               gjahr   = ls_acdoca_item-gjahr
-               awitgrp = ls_acdoca_item-awitgrp
-      BINARY SEARCH.
+  SORT lt_root_cand BY rbukrs belnr gjahr awitgrp.
 
-    CHECK sy-subrc = 0.
+  LOOP AT lt_doc_lines INTO DATA(ls_acdoca_item).
 
     " finds out which is the root of THIS specific document
-    READ TABLE gt_acdoca INTO DATA(ls_root_of_doc)
+    READ TABLE lt_root_cand INTO DATA(ls_root_of_doc)
       WITH KEY rbukrs  = ls_acdoca_item-rbukrs
                belnr   = ls_acdoca_item-belnr
                gjahr   = ls_acdoca_item-gjahr
                awitgrp = ls_acdoca_item-awitgrp
-               awitem  = ls_acdoca_item-awitgrp.  " raiz: awitem = awitgrp
+      BINARY SEARCH.
 
     CHECK sy-subrc = 0.
     CHECK ls_acdoca_item-matnr <> ls_root_of_doc-matnr.
@@ -523,7 +599,7 @@ FORM build_family_reference.
   MODIFY y0000co_cogs_fam FROM TABLE lt_new_fam.
   COMMIT WORK.
 
-  WRITE: / 'Y0000CO_COGS_FAM:', lines( lt_new_fam ), 'relação(ões) construída(s) (via gt_acdoca em memória).'.
+  WRITE: / 'Y0000CO_COGS_FAM:', lines( lt_new_fam ), 'relation(s) built (direct from CLS/ACDOCA - no longer via GT_ACDOCA).'.
 
 ENDFORM.
 
@@ -635,9 +711,9 @@ FORM check_param_adm.
 
   gv_ref = p_ref.
 
-  " Espelha o parametro de tela (existente somente no ADMIN) na variavel
-  " global GV_USER_MODE, usada por forms comuns em Y0000CO_COGS_F01
-  " (ex.: APPLY_CARRYFORWARD, PROCESS_PENDING_PERIODS).
+  " Mirrors the screen parameter (it exists only in ADMIN) into the
+  " global variable GV_USER_MODE, used by the common forms of
+  " Y0000CO_COGS_F01 (e.g. APPLY_CARRYFORWARD, PROCESS_PENDING_PERIODS).
   gv_user_mode = p_usermd.
 
 
@@ -720,7 +796,7 @@ FORM close_period_if_complete
 
   IF lv_total_count = 0.
 
-    " Nenhum registro foi gravado na worklist para este RUN_ID,
+    " No record was written to the worklist for this RUN_ID,
     " even though plants with ACDOCA data exist (already confirmed
     " earlier, in process_save_candidate, via lt_plants). Does not mark
     " as completed - registers the RUN as an error, so as not to mask
@@ -1891,6 +1967,8 @@ FORM process_save_plant
     PERFORM apply_carryforward.
 
     IF gt_out[] IS NOT INITIAL.
+      " carry-forward only: GET_AUX_DATA is not called on this path
+      PERFORM get_rcomp.
       PERFORM save_cogs_output USING p_run_id CHANGING p_count.
       PERFORM save_precision_balance.
     ENDIF.

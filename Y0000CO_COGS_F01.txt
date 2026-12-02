@@ -42,6 +42,10 @@
 *     into GR/FR1/FR3/BSX/SER.
 *  5. FILL_OUT_ITEM / _PERIOD / _ACUM assemble GT_OUT at the three levels
 *     of granularity.
+*  6. GET_RCOMP (end of GET_AUX_DATA) fills the Company (RCOMP) of
+*     every line: for 0218 with VKORG, T001 of the sales organization's
+*     company code (TVKO); otherwise T001 of the line's company code.
+*     Total lines (PT, PC) of 0218 stay without RCOMP.
 *
 *  Important technical notes from development:
 *  - Only reads ACDOCA where RLDNR = '0L' (leading ledger).
@@ -68,7 +72,15 @@ FORM add_avg.
 
   IF gv_avg IS NOT INITIAL.
 
-    IF  gv_blart = 'WE' .
+    " WL EXCEPTION: this was the actual final gate blocking AVG for
+    " BUKRS 0147 / WERKS 1472 - GET_DATA_AVG and GET_RATEIO already
+    " let the WL row through, but this hardcoded WE-only check still
+    " discarded it before APPEND GS_AVG TO GT_AVG. A WL document only
+    " sets GV_VL_WRX (see GET_BLART_WA_BSX) - BSV/PRD/FR1/FR3/SER stay
+    " zero - so the % math below naturally resolves to 100% GR, 0% on
+    " the rest, which is correct: a stock-transfer document carries no
+    " freight/service/GR-IR cost-component split to divide.
+    IF  gv_blart = 'WE' OR gv_blart = 'WL' .
 
 
       IF gv_mlptyp <> 'VL' AND gv_mlptyp <> 'BL' .
@@ -603,7 +615,7 @@ FORM calc.
       lv_total = gv_vl_gr + gv_vl_fr1 + gv_vl_fr3 + gv_vl_bsx + gv_vl_ser.
       lv_dif   = gv_vl_hsl - lv_total.
 
-      IF lv_dif <> 0 .  "18.08  VAS sem filhos
+      IF lv_dif <> 0 .  "18.08  VAS without children
         gv_vl_gr    = gv_vl_hsl - gv_vl_ser   - gv_vl_fr1   - gv_vl_fr3   - gv_vl_bsx   .
 
 
@@ -636,7 +648,7 @@ FORM calc.
 
     ENDIF.
 
-  ELSE. " Sugere que precisamos calcular os valores para as colunas GR, FR1, FR3, BSV e SER
+  ELSE. " Means the values of the columns GR, FR1, FR3, BSV and SER have to be calculated
 
     PERFORM calc_percent_new.
 
@@ -655,7 +667,7 @@ FORM calc.
 
 
 
-*  Acumula Valores basicos
+*  Accumulates the basic values
   gv_per_gr     = gv_per_gr     + gv_vl_gr    .
   gv_acum_gr    = gv_acum_gr    + gv_vl_gr    .
 
@@ -703,11 +715,11 @@ FORM calc.
     gv_vl_pu_ser = gs_out_item-pu_ser.
   ENDIF.
 
-* Ajusta saldo de estoque e saldo de valores
+* Adjusts the stock balance and the value balance
   gv_qt_per     = gv_qt_per     + gv_qt_msl.
   gv_qt_acum    = gv_qt_acum    + gv_qt_msl.
 
-* Calcula os valores
+* Calculates the values
   IF gv_qt_acum IS NOT INITIAL.
     gv_vl_un_icp = gv_acum_gr_ic / gv_qt_acum .
   ENDIF.
@@ -1541,7 +1553,7 @@ FORM fill_out_item.
   PERFORM log_debug_point USING 'fill_out_item: ac_tot/pu_tot gravados'.
 
   gs_out_item-price         = gv_vl_price.
-  gs_out_item-pu_tot        = gv_vl_price_per . " TODO arrumar
+  gs_out_item-pu_tot        = gv_vl_price_per . " TODO fix
   gs_out_item-rkcur         = gv_1stcur.
 
   gs_out_item-awref         = gv_awref.
@@ -1744,7 +1756,7 @@ FORM fill_out_period.
   gs_out_per-ac_tot      = gv_acum_tot.
 
   gs_out_per-price       = gv_vl_price.
-  gs_out_per-pu_tot      = gv_vl_price_per . " TODO arrumar
+  gs_out_per-pu_tot      = gv_vl_price_per . " TODO fix
 
   IF gv_avg IS INITIAL.
 
@@ -1810,6 +1822,106 @@ FORM fill_out_period.
   gv_ck_change_acum = 'X'.
 
 
+
+ENDFORM.
+
+*&---------------------------------------------------------------------*
+*& FORM get_rcomp - Company (RCOMP) of every GT_OUT line
+*&---------------------------------------------------------------------*
+*& 1. Company codes in GR_RCOMP_VKORG_BUKRS (0218) with a sales
+*&    organization on the line: company code of the sales organization
+*&    (TVKO-BUKRS), then its T001-RCOMP.
+*& 2. Every other line (other company codes, no VKORG, VKORG not found
+*&    in TVKO): T001-RCOMP of the line's own company code.
+*& Total lines (PT, PC) of the company codes in GR_RCOMP_VKORG_BUKRS are
+*& left empty: they add up items of different sales organizations,
+*& which can have different RCOMPs.
+*& Called at the end of GET_AUX_DATA, after VKORG is filled (VBAK).
+*& Lines that already carry a RCOMP (read back from Y0000CO_COGS) are
+*& kept as saved.
+*& The value is saved in its external format, without leading zeros
+*& (108, not 000108).
+*&---------------------------------------------------------------------*
+FORM get_rcomp.
+
+  DATA: ls_t001  TYPE ty_rcomp_t001,
+        ls_tvko  TYPE ty_rcomp_tvko,
+        lv_bukrs TYPE bukrs,
+        lv_rcomp TYPE t001-rcomp.
+
+  CHECK gt_out IS NOT INITIAL.
+
+  IF gr_rcomp_vkorg_bukrs IS INITIAL.
+    gr_rcomp_vkorg_bukrs = VALUE #( ( sign = 'I' option = 'EQ' low = '0218' ) ).
+  ENDIF.
+
+  LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_out>) WHERE rcomp IS INITIAL.
+
+    " 0218: only item lines - a total can mix several RCOMPs
+    IF <fs_out>-bukrs IN gr_rcomp_vkorg_bukrs AND <fs_out>-type <> 'IT'.
+      CONTINUE.
+    ENDIF.
+
+    lv_bukrs = <fs_out>-bukrs.
+
+    " 1. 0218 with sales organization: company code of the VKORG (TVKO)
+    IF <fs_out>-vkorg IS NOT INITIAL
+       AND <fs_out>-bukrs IN gr_rcomp_vkorg_bukrs.
+
+      READ TABLE gt_rcomp_tvko INTO ls_tvko
+           WITH TABLE KEY vkorg = <fs_out>-vkorg.
+
+      IF sy-subrc <> 0.
+
+        CLEAR ls_tvko.
+        ls_tvko-vkorg = <fs_out>-vkorg.
+
+        SELECT SINGLE bukrs
+          FROM tvko
+          INTO @ls_tvko-bukrs
+         WHERE vkorg = @<fs_out>-vkorg.
+
+        INSERT ls_tvko INTO TABLE gt_rcomp_tvko.
+
+      ENDIF.
+
+      " VKORG not found in TVKO: line's own company code (rule 2)
+      IF ls_tvko-bukrs IS NOT INITIAL.
+        lv_bukrs = ls_tvko-bukrs.
+      ENDIF.
+
+    ENDIF.
+
+    " 2. RCOMP of the company code (T001)
+    READ TABLE gt_rcomp_t001 INTO ls_t001
+         WITH TABLE KEY bukrs = lv_bukrs.
+
+    IF sy-subrc <> 0.
+
+      CLEAR ls_t001.
+      ls_t001-bukrs = lv_bukrs.
+
+      SELECT SINGLE rcomp
+        FROM t001
+        INTO @ls_t001-rcomp
+       WHERE bukrs = @lv_bukrs.
+
+      INSERT ls_t001 INTO TABLE gt_rcomp_t001.
+
+    ENDIF.
+
+    lv_rcomp = ls_t001-rcomp.
+
+    " External format: no leading zeros (000108 -> 108)
+    CALL FUNCTION 'CONVERSION_EXIT_ALPHA_OUTPUT'
+      EXPORTING
+        input  = lv_rcomp
+      IMPORTING
+        output = lv_rcomp.
+
+    <fs_out>-rcomp = lv_rcomp.
+
+  ENDLOOP.
 
 ENDFORM.
 
@@ -1907,7 +2019,7 @@ FORM get_aux_data.
 
 *  ***************** MSEG
 
-  " --- tipos chave mseg (agora incluindo MJahr)
+  " --- MSEG key types (now including MJAHR)
   TYPES: BEGIN OF ty_mseg_key,
            mblnr TYPE mseg-mblnr,
            mjahr TYPE mseg-mjahr,
@@ -2029,6 +2141,9 @@ FORM get_aux_data.
 
 
   ENDLOOP.
+
+* Company (RCOMP) - needs VKORG, filled in the loop above
+  PERFORM get_rcomp.
 
 ENDFORM.
 
@@ -2567,7 +2682,7 @@ FORM get_bp.
     " Prioritization rule
     "------------------------
 
-    " Case 1 → priority: does not start with 'V'
+    " Case 1 -> priority: does not start with 'V'
     IF ( <fs_bp>-lifnr IS NOT INITIAL AND <fs_bp>-lifnr+0(1) <> 'V' )
     OR ( <fs_bp>-kunnr IS NOT INITIAL AND <fs_bp>-kunnr+0(1) <> 'V' ).
 
@@ -2575,7 +2690,7 @@ FORM get_bp.
       CONTINUE.   "this is already the best possible (no need to look further)
     ENDIF.
 
-    " Case 2 → fallback: starts with 'V', only use if we haven't found a better one
+    " Case 2 -> fallback: starts with 'V', only use if we haven't found a better one
     IF ls_bp_best IS INITIAL.
       ls_bp_best = <fs_bp>.
     ENDIF.
@@ -3082,7 +3197,7 @@ FORM get_data_avg.
 
   CLEAR: gt_acdoca[], gt_vas_rel[].
 
-  " ---- Parte 1: primeira WE de cada material (V, X, I, L juntos) ----
+  " ---- Part 1: first WE of each material (V, X, I, L together) ----
 
   TYPES: BEGIN OF ty_first_we_key,
            rbukrs    TYPE acdoca-rbukrs,
@@ -3102,6 +3217,39 @@ FORM get_data_avg.
       AND werks  IN @s_werks
       AND matnr  IN @s_matnr
     GROUP BY rbukrs, werks, matnr.
+
+  " ---------------------------------------------------------------
+  " WL EXCEPTION (positive sign): same fallback as
+  " BUILD_CURRENCY_REFERENCE - plants that only receive stock via
+  " stock transfer (BLART = 'WL') never have a WE, so LT_FIRST_WE
+  " above comes back empty for them (confirmed for BUKRS 0147 /
+  " WERKS 1472). Only fills in materials NOT already found via WE.
+  " ---------------------------------------------------------------
+  DATA: lt_first_wl TYPE STANDARD TABLE OF ty_first_we_key.
+
+  SELECT rbukrs, werks, matnr, MIN( timestamp ) AS timestamp
+    FROM acdoca
+    INTO CORRESPONDING FIELDS OF TABLE @lt_first_wl
+    WHERE rldnr  = '0L'
+      AND blart  = 'WL'
+      AND hsl    >= 0
+      AND rbukrs IN @s_bukrs
+      AND werks  IN @s_werks
+      AND matnr  IN @s_matnr
+    GROUP BY rbukrs, werks, matnr.
+
+  IF lt_first_wl[] IS NOT INITIAL.
+
+    LOOP AT lt_first_we INTO DATA(ls_we_key).
+      DELETE lt_first_wl
+        WHERE rbukrs = ls_we_key-rbukrs
+          AND werks  = ls_we_key-werks
+          AND matnr  = ls_we_key-matnr.
+    ENDLOOP.
+
+    APPEND LINES OF lt_first_wl TO lt_first_we.
+
+  ENDIF.
 
   CHECK lt_first_we[] IS NOT INITIAL.
 
@@ -3151,7 +3299,12 @@ FORM get_data_avg.
       AND werks     = @lt_first_we-werks
       AND matnr     = @lt_first_we-matnr
       AND timestamp = @lt_first_we-timestamp
-      AND blart     = 'WE'.
+      AND blart     IN ( 'WE', 'WL' ).
+  " LT_FIRST_WE can now hold a WL-sourced key (see the WL EXCEPTION
+  " block above) - the exact RBUKRS+WERKS+MATNR+TIMESTAMP match
+  " already pins down the right document, BLART IN ('WE','WL') just
+  " lets that specific row come back regardless of which of the two
+  " sources found it.
 
 
   SORT gt_acdoca BY rbukrs werks matnr ktosl buzei.
@@ -3469,7 +3622,7 @@ FORM get_data_ref.
   CLEAR gt_result[].
 
 * -----------------------------------------------------------------------
-* Tipos auxiliares
+* Auxiliary types
 * -----------------------------------------------------------------------
 
   TYPES:
@@ -3502,7 +3655,7 @@ FORM get_data_ref.
 
 
 * -----------------------------------------------------------------------
-* Tabelas auxiliares
+* Auxiliary tables
 * -----------------------------------------------------------------------
 
   DATA:
@@ -4049,7 +4202,7 @@ ENDFORM.
 FORM get_first_curr.
 
   "--------------------------------------------------
-  " Tipos
+  " Types
   "--------------------------------------------------
   TYPES: BEGIN OF ty_acdoca_key,
            werks TYPE acdoca-werks,
@@ -4059,7 +4212,7 @@ FORM get_first_curr.
 
 
   "--------------------------------------------------
-  " Dados
+  " Data
   "--------------------------------------------------
   DATA: gt_acdoca_filt TYPE STANDARD TABLE OF ty_acdoca,
         gt_acdoca_hash TYPE HASHED TABLE OF ty_acdoca_key
@@ -4255,13 +4408,20 @@ FORM get_rateio.
 
   IF gt_acdoca[] IS NOT INITIAL.
 
-*   Inicio 26.08
+*   Begin 26.08
 
     DATA(gt_acdoca_aux) = gt_acdoca[].
 
 
+    " WL EXCEPTION: GET_DATA_AVG can now feed a row sourced from a
+    " positive-sign WL document (see the WL EXCEPTION block there) -
+    " this filter used to hardcode WE only, which silently discarded
+    " that row again right here, so no % was ever discovered for a
+    " material whose only entry point is WL (confirmed empty AVG for
+    " BUKRS 0147 / WERKS 1472 even after the GET_DATA_AVG fix).
     DELETE gt_acdoca
-     WHERE blart <> 'WE'.
+     WHERE blart <> 'WE'
+       AND blart <> 'WL'.
 
     SORT gt_acdoca BY rbukrs werks matnr timestamp .
 
@@ -4311,7 +4471,7 @@ FORM get_rateio.
       gt_acdoca = lt_rateio.
     ENDIF.
 
-* fim 26.08
+* End 26.08
 
 
 * Set rateio mode
@@ -4336,7 +4496,7 @@ FORM get_rateio.
     gv_avg = ''.
   ENDIF.
 
-* Ini 26.08
+* Begin 26.08
   CLEAR : gt_acdoca , gt_acdoca[].
 
   gt_acdoca[] = gt_acdoca_aux[].
@@ -4352,10 +4512,10 @@ FORM get_rateio.
 
   LOOP AT gt_acdoca ASSIGNING <fs_line>.
 
-    " Chave do documento
+    " Document key
     CONCATENATE <fs_line>-rbukrs <fs_line>-belnr <fs_line>-gjahr INTO lv_key.
 
-    " Mudou o documento → zera o pai
+    " Document changed -> clears the parent
     IF lv_key <> lv_prev_key.
       CLEAR lv_matnr_pai.
       lv_prev_key = lv_key.
@@ -4385,7 +4545,7 @@ FORM get_rateio.
 
   ENDLOOP.
 
-* Fim 26.08
+* End 26.08
 
   PERFORM get_rateio_vas.
 
@@ -4452,7 +4612,7 @@ FORM get_rateio_vas.
     READ TABLE gt_avg ASSIGNING FIELD-SYMBOL(<fs_avg>)
          WITH KEY bukrs = <fs_rel>-bukrs
                   werks = <fs_rel>-werks
-                  matnr = <fs_rel>-matnr_filho. " matnr filho
+                  matnr = <fs_rel>-matnr_filho. " child material
 
     IF sy-subrc = 0.
       " assuming gt_avg has fields vl_per_gr, vl_per_fr1, vl_per_fr3, vl_per_bsx, vl_per_ser
