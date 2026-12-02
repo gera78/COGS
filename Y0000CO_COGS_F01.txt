@@ -13,6 +13,9 @@
 *                    -Version-    Refer. No.                           *
 *  02.12.2026 AMORIMM                    VBEL2 read from BSEG with the *
 *                                        full key (BUZEI), as FXCHK    *
+*  02.12.2026 AMORIMM                    KTOSL YSC booked as FR3 (WE); *
+*                                        closing diff of GR also on    *
+*                                        GR_IC (FX drift, doc 50003255)*
 *----------------------------------------------------------------------*
 
 
@@ -139,6 +142,15 @@ FORM adjust_balance_gr.
   lv_dif   = gv_vl_hsl - lv_total.
 
   CHECK lv_dif IS NOT INITIAL.
+
+  " Keep GR_IC aligned with GR: the closing difference (e.g. a line
+  " with a transaction key not handled in PROCESS_BLART_WE) is also
+  " applied to GR_IC, with the document's own GR_IC/GR ratio (1 when
+  " the document currency equals the local currency). Otherwise only
+  " GR moves and FX = ACUM_GR / ACUM_GR_IC drifts from that line on.
+  IF gv_vl_gr IS NOT INITIAL.
+    gv_vl_gr_ic = gv_vl_gr_ic + lv_dif * ( gv_vl_gr_ic / gv_vl_gr ).
+  ENDIF.
 
   gv_vl_gr      = gv_vl_gr      + lv_dif.
 
@@ -5083,6 +5095,10 @@ FORM process_blart_we.
     WHEN 'BSX'.  PERFORM get_blart_we_bsx.
     WHEN 'FR1'.  PERFORM get_blart_we_fr1.
     WHEN 'FR3'.  PERFORM get_blart_we_fr3.
+    " YSC (customer transaction key, product cost) is booked as FR3.
+    " Without it the value fell into the closing difference of
+    " ADJUST_BALANCE_GR (GR only), breaking GR_IC and FX.
+    WHEN 'YSC'.  PERFORM get_blart_we_fr3.
     WHEN 'GBB'.  PERFORM get_blart_we_gbb.
     WHEN 'PRD'.  PERFORM get_blart_we_prd.
     WHEN 'SER'.  PERFORM get_blart_we_ser.
