@@ -11,9 +11,9 @@
 *----------------------------------------------------------------------*
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
-*  02.12.2026 AMORIMM                    VBEL2 read from BSEG with the *
+*  02.12.2026 AMORIMM     CTASK0114916   VBEL2 read from BSEG with the *
 *                                        full key (BUZEI), as FXCHK    *
-*  02.12.2026 AMORIMM                    KTOSL YSC booked as FR3 (WE); *
+*  02.12.2026 AMORIMM     CTASK0114916   KTOSL YSC booked as FR3 (WE); *
 *                                        closing diff of GR also on    *
 *                                        GR_IC (FX drift, doc 50003255)*
 *  09.12.2026 AMORIMM     CTASK0114916   FX with no balance (ACUM_GR_IC*
