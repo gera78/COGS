@@ -377,6 +377,7 @@ DATA:
   gv_vl_hsl_per     TYPE ty_num,
   gv_vl_wsl         TYPE ty_num,
   gv_vl_fx          TYPE ty_num,
+  gv_last_fx        TYPE ty_num, " last non-zero FX of the material/plant
 
 
   gv_qt_msl         TYPE acdoca-msl, " Movement quantity
@@ -590,6 +591,7 @@ TYPES: BEGIN OF ty_precision,
          gi_curr        TYPE waers,
          gi_mrate_acc   TYPE ty_num,
          gi_invcurr_acc TYPE ty_num,
+         last_fx        TYPE ty_num, " Y0000CO_COGS_BAL-LAST_FX
        END OF ty_precision.
 
 TYPES: ty_result_tab TYPE STANDARD TABLE OF ty_result WITH DEFAULT KEY.

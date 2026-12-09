@@ -16,6 +16,11 @@
 *  02.12.2026 AMORIMM                    KTOSL YSC booked as FR3 (WE); *
 *                                        closing diff of GR also on    *
 *                                        GR_IC (FX drift, doc 50003255)*
+*  09.12.2026 AMORIMM                    FX with no balance (ACUM_GR_IC*
+*                                        <= 0.0001) keeps the last non-*
+*                                        zero FX (IT, PT, carry-forward),*
+*                                        carried in Y0000CO_COGS_BAL-  *
+*                                        LAST_FX (FORM FX_RESOLVE)     *
 *----------------------------------------------------------------------*
 
 
@@ -130,6 +135,34 @@ FORM add_avg.
   ENDIF.
 ENDFORM.
 
+*&---------------------------------------------------------------------*
+*& FORM fx_resolve - FX of the balance, or the last non-zero FX
+*&---------------------------------------------------------------------*
+*& FX = ACUM_GR / ACUM_GR_IC while the IC balance is above 0.0001
+*& (same rule on IT, PT and carry-forward lines). With no IC balance
+*& (zero, negative or residual) or a zero ratio, FX keeps the last
+*& non-zero FX of the material/plant (GV_LAST_FX), which is carried
+*& to the next period in Y0000CO_COGS_BAL-LAST_FX. In that case FX
+*& does not match AC_WRX / AC_WRX_IC of the line (see ESPEC_FX_LAST).
+*&---------------------------------------------------------------------*
+FORM fx_resolve USING    p_acum_gr    TYPE ty_num
+                         p_acum_gr_ic TYPE ty_num
+                CHANGING p_fx         TYPE ty_num.
+
+  CLEAR p_fx.
+
+  IF p_acum_gr_ic > ( 1 / 10000 ).
+    p_fx = p_acum_gr / p_acum_gr_ic.
+  ENDIF.
+
+  IF p_fx <> 0.
+    gv_last_fx = p_fx.
+  ELSE.
+    p_fx = gv_last_fx.
+  ENDIF.
+
+ENDFORM.
+
 FORM adjust_balance_gr.
   DATA : lv_total TYPE ty_num,
          lv_dif   TYPE ty_num.
@@ -215,6 +248,10 @@ FORM append_carryforward_line USING p_type_rec TYPE y0000co_cogs-type_rec
   <fs_output>-ac_tot      = gv_acum_tot.
   <fs_output>-tot_qtty    = gv_qt_acum.
 
+  " FX of the opening balance, or the last non-zero FX (LAST_FX)
+  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic
+                     CHANGING <fs_output>-fx.
+
   CLEAR: <fs_output>-gr, <fs_output>-fr1, <fs_output>-fr3,
          <fs_output>-bsx, <fs_output>-ser, <fs_output>-msl,
          <fs_output>-hsl, <fs_output>-wsl.
@@ -263,6 +300,7 @@ FORM append_carryforward_line USING p_type_rec TYPE y0000co_cogs-type_rec
     gi_curr        = gv_gi_curr
     gi_mrate_acc   = gv_gi_mrate_acc
     gi_invcurr_acc = gv_gi_invcurr_acc
+    last_fx        = gv_last_fx
   ) TO gt_precision.
 
 ENDFORM.
@@ -737,9 +775,7 @@ FORM calc.
     gv_vl_un_icp = gv_acum_gr_ic / gv_qt_acum .
   ENDIF.
 
-  IF gv_acum_gr_ic IS NOT INITIAL.
-    gv_vl_fx     = gv_acum_gr / gv_acum_gr_ic .
-  ENDIF.
+  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic CHANGING gv_vl_fx.
 
 
   IF gv_qt_msl IS NOT INITIAL.
@@ -1184,6 +1220,7 @@ FORM clear_var_accumulated.
   CLEAR: gv_vl_per_gr, gv_vl_per_fr1, gv_vl_per_fr3, gv_vl_per_bsx, gv_vl_per_ser, gv_vl_per_sum.
   CLEAR: gv_percent_gr  , gv_percent_fr1    , gv_percent_fr3, gv_percent_bsx, gv_percent_ser.
   CLEAR: gv_gi_curr, gv_gi_mrate_acc, gv_gi_invcurr_acc.
+  CLEAR: gv_last_fx.
 ENDFORM.
 
 FORM clear_var_period.
@@ -1525,6 +1562,10 @@ FORM fill_out_item.
 
 
   gs_out_item-fx            = gv_vl_fx.
+  " Item not passed through CALC: keep the last non-zero FX as well
+  IF gs_out_item-fx = 0.
+    gs_out_item-fx = gv_last_fx.
+  ENDIF.
 
   " DOC_FX (HSL / WSL) - every item, any company code and document type;
   " the other GI FX fields only for goods issues of the companies in
@@ -1747,11 +1788,7 @@ FORM fill_out_period.
     gs_out_per-icp        = 0.
   ENDIF.
 
-  IF gv_acum_gr_ic <> 0  AND gv_acum_gr_ic > ( 1 / 10000 ).
-    gs_out_per-fx           = gv_acum_gr / gv_acum_gr_ic.
-  ELSE.
-    gs_out_per-fx           = 0.
-  ENDIF.
+  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic CHANGING gs_out_per-fx.
 
   IF gv_fx_active = abap_true.
     gs_out_per-gi_curr        = gv_gi_curr.
@@ -1821,6 +1858,7 @@ FORM fill_out_period.
           gi_curr        = gv_gi_curr
           gi_mrate_acc   = gv_gi_mrate_acc
           gi_invcurr_acc = gv_gi_invcurr_acc
+          last_fx        = gv_last_fx
         ) TO gt_precision.
 
       APPEND gs_out_per TO gt_out.
@@ -4755,6 +4793,8 @@ FORM load_opening_balance
     gv_gi_curr        = ls_balance-gi_curr.
     gv_gi_mrate_acc   = ls_balance-gi_mrate_acc.
     gv_gi_invcurr_acc = ls_balance-gi_invcurr_acc.
+
+    gv_last_fx        = ls_balance-last_fx.
 
     p_found = abap_true.
 

@@ -11,7 +11,9 @@
 *----------------------------------------------------------------------*
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
-*                                                                      *
+*  09.12.2026 AMORIMM                    Rules 05/09: FX with no IC    *
+*                                        balance keeps the last non-   *
+*                                        zero FX (Y0000CO_COGS F01)    *
 *----------------------------------------------------------------------*
 
 
@@ -511,7 +513,9 @@ FORM run_all_rules.
 
     ENDIF.
 
-    IF p_t05 = 'X' AND abs( ls_cogs-ac_wrx_ic ) > gc_min_divisor.
+    " Same rule as FX_RESOLVE: with no positive IC balance the FX is the
+    " last non-zero FX of the material, not AC_WRX / AC_WRX_IC.
+    IF p_t05 = 'X' AND ls_cogs-ac_wrx_ic > gc_min_divisor.
 
       DATA(lv_expected_df_05) = CONV decfloat34( ls_cogs-ac_wrx ) / CONV decfloat34( ls_cogs-ac_wrx_ic ).
 
@@ -568,7 +572,9 @@ FORM run_all_rules.
 
       lv_expected = 1.
 
-      if ls_cogs-ac_wrx = 0  and ls_cogs-ac_wrx_ic = 0 .
+      " With no balance the FX is the last non-zero FX of the material
+      " (1 in a single currency); 0 only if the material has no FX yet.
+      if ls_cogs-ac_wrx = 0  and ls_cogs-ac_wrx_ic = 0 and ls_cogs-fx = 0.
         lv_expected = 0.
       endif.
 
