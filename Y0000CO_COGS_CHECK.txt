@@ -12,7 +12,7 @@
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
 *  09.12.2026 AMORIMM     CTASK0114916   Rules 05/09: FX with no IC    *
-*                                        balance keeps the last non-   *
+*                         RT 3555        balance keeps the last non-   *
 *                                        zero FX (Y0000CO_COGS F01)    *
 *                                        Rule 05 skips FX_CARRIED = 'X'*
 *----------------------------------------------------------------------*

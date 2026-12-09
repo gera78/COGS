@@ -12,7 +12,7 @@
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
 *  09.12.2026 AMORIMM     CTASK0114916   Screen checks: popup (I) and  *
-*                                        back to the selection screen  *
+*                         RT 3555        back to the selection screen  *
 *                                        (FORM SCREEN_PARAM_ERROR, F01)*
 *----------------------------------------------------------------------*
 
