@@ -18,7 +18,7 @@
 *                                        GR_IC (FX drift, doc 50003255)*
 *  09.12.2026 AMORIMM                    FX with no balance (ACUM_GR_IC*
 *                                        <= 0.0001) keeps the last non-*
-*                                        zero FX (IT, PT, carry-forward),*
+*                                        zero FX (IT, PT, carry-fwd),  *
 *                                        carried in Y0000CO_COGS_BAL-  *
 *                                        LAST_FX (FORM FX_RESOLVE)     *
 *----------------------------------------------------------------------*
