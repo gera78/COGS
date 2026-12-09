@@ -11,7 +11,7 @@
 *----------------------------------------------------------------------*
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
-*  09.12.2026 AMORIMM                    Column FX_CARRIED (FX Carried)*
+*  09.12.2026 AMORIMM     CTASK0114916   Column FX_CARRIED (FX Carried)*
 *----------------------------------------------------------------------*
 
 

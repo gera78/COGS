@@ -16,14 +16,14 @@
 *  02.12.2026 AMORIMM                    KTOSL YSC booked as FR3 (WE); *
 *                                        closing diff of GR also on    *
 *                                        GR_IC (FX drift, doc 50003255)*
-*  09.12.2026 AMORIMM                    FX with no balance (ACUM_GR_IC*
+*  09.12.2026 AMORIMM     CTASK0114916   FX with no balance (ACUM_GR_IC*
 *                                        <= 0.0001) keeps the last non-*
 *                                        zero FX (IT, PT, carry-fwd),  *
 *                                        carried in Y0000CO_COGS_BAL-  *
 *                                        LAST_FX (FORM FX_RESOLVE)     *
-*  09.12.2026 AMORIMM                    FX_CARRIED = 'X' on the lines *
+*  09.12.2026 AMORIMM     CTASK0114916   FX_CARRIED = 'X' on the lines *
 *                                        whose FX is the last FX       *
-*  09.12.2026 AMORIMM                    Screen checks: popup (I) and  *
+*  09.12.2026 AMORIMM     CTASK0114916   Screen checks: popup (I) and  *
 *                                        back to the selection screen  *
 *                                        (FORM SCREEN_PARAM_ERROR)     *
 *----------------------------------------------------------------------*

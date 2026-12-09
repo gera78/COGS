@@ -4,14 +4,14 @@
 *----------------------------------------------------------------------*
 * ABAP Name     : Y0000CO_COGS_AUTORUN
 * Author        : AMORIMM
-* Date          : 28.08.2026
-* Reference No. : CTASK0106530
+* Date          : 09.12.2026
+* Reference No. : CTASK0114916
 *----------------------------------------------------------------------*
 *  Changes     (internal Version: Documentation/Info on line level)    *
 *----------------------------------------------------------------------*
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
-*  09.12.2026 AMORIMM                    Screen checks: popup (I) and  *
+*  09.12.2026 AMORIMM     CTASK0114916   Screen checks: popup (I) and  *
 *                                        back to the selection screen  *
 *                                        (E kept in background)        *
 *----------------------------------------------------------------------*
