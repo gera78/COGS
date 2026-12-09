@@ -1148,7 +1148,7 @@ ENDFORM.
 *&---------------------------------------------------------------------*
 *& FORM screen_param_error - invalid selection screen parameter
 *&---------------------------------------------------------------------*
-*& Online: information popup (type I, shown like an error) and back to
+*& Online: information popup (type I) and back to
 *& the selection screen (LEAVE LIST-PROCESSING, START-OF-SELECTION).
 *& Background: keeps type E, so the job is cancelled and the error is
 *& visible in SM37 (type I would end the job as finished).
@@ -1159,7 +1159,7 @@ FORM screen_param_error USING p_text TYPE csequence.
     MESSAGE p_text TYPE 'E'.
   ENDIF.
 
-  MESSAGE p_text TYPE 'I' DISPLAY LIKE 'E'.
+  MESSAGE p_text TYPE 'I'.
   LEAVE LIST-PROCESSING.
 
 ENDFORM.
