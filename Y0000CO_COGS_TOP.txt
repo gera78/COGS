@@ -163,6 +163,7 @@ TYPES: BEGIN OF ty_out,
          wrx_ic        TYPE ty_num, " wwrbtr
          icp           TYPE ty_num,  "ICP
          fx            TYPE ty_num , "FX
+         fx_carried    TYPE flag,    "X = FX is the last non-zero FX
 
 *--- GI FX (goods issues of the companies in GR_FX_BUKRS)
          gi_curr        TYPE waers,  "plant country currency
@@ -378,6 +379,7 @@ DATA:
   gv_vl_wsl         TYPE ty_num,
   gv_vl_fx          TYPE ty_num,
   gv_last_fx        TYPE ty_num, " last non-zero FX of the material/plant
+  gv_fx_carried     TYPE flag,   " X = GV_VL_FX is GV_LAST_FX
 
 
   gv_qt_msl         TYPE acdoca-msl, " Movement quantity

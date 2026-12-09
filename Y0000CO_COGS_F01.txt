@@ -21,6 +21,8 @@
 *                                        zero FX (IT, PT, carry-fwd),  *
 *                                        carried in Y0000CO_COGS_BAL-  *
 *                                        LAST_FX (FORM FX_RESOLVE)     *
+*  09.12.2026 AMORIMM                    FX_CARRIED = 'X' on the lines *
+*                                        whose FX is the last FX       *
 *----------------------------------------------------------------------*
 
 
@@ -143,13 +145,15 @@ ENDFORM.
 *& (zero, negative or residual) or a zero ratio, FX keeps the last
 *& non-zero FX of the material/plant (GV_LAST_FX), which is carried
 *& to the next period in Y0000CO_COGS_BAL-LAST_FX. In that case FX
-*& does not match AC_WRX / AC_WRX_IC of the line (see ESPEC_FX_LAST).
+*& does not match AC_WRX / AC_WRX_IC of the line (see ESPEC_FX_LAST)
+*& and P_CARRIED = 'X' (field FX_CARRIED of Y0000CO_COGS).
 *&---------------------------------------------------------------------*
 FORM fx_resolve USING    p_acum_gr    TYPE ty_num
                          p_acum_gr_ic TYPE ty_num
-                CHANGING p_fx         TYPE ty_num.
+                CHANGING p_fx         TYPE ty_num
+                         p_carried    TYPE flag.
 
-  CLEAR p_fx.
+  CLEAR: p_fx, p_carried.
 
   IF p_acum_gr_ic > ( 1 / 10000 ).
     p_fx = p_acum_gr / p_acum_gr_ic.
@@ -157,8 +161,9 @@ FORM fx_resolve USING    p_acum_gr    TYPE ty_num
 
   IF p_fx <> 0.
     gv_last_fx = p_fx.
-  ELSE.
-    p_fx = gv_last_fx.
+  ELSEIF gv_last_fx <> 0.
+    p_fx      = gv_last_fx.
+    p_carried = abap_true.
   ENDIF.
 
 ENDFORM.
@@ -250,7 +255,7 @@ FORM append_carryforward_line USING p_type_rec TYPE y0000co_cogs-type_rec
 
   " FX of the opening balance, or the last non-zero FX (LAST_FX)
   PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic
-                     CHANGING <fs_output>-fx.
+                     CHANGING <fs_output>-fx <fs_output>-fx_carried.
 
   CLEAR: <fs_output>-gr, <fs_output>-fr1, <fs_output>-fr3,
          <fs_output>-bsx, <fs_output>-ser, <fs_output>-msl,
@@ -775,7 +780,8 @@ FORM calc.
     gv_vl_un_icp = gv_acum_gr_ic / gv_qt_acum .
   ENDIF.
 
-  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic CHANGING gv_vl_fx.
+  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic
+                     CHANGING gv_vl_fx gv_fx_carried.
 
 
   IF gv_qt_msl IS NOT INITIAL.
@@ -1240,7 +1246,7 @@ FORM clear_var_pivot .
          gv_qt_mov,     gv_vl_icp,     gv_vl_un_icp,
          gv_vl_ser_ic.
 
-  CLEAR: gv_vl_gr_ic,   gv_vl_fx,      gv_type_rec,
+  CLEAR: gv_vl_gr_ic,   gv_vl_fx,      gv_type_rec,   gv_fx_carried,
          gv_type,       gv_vl_hsl_per, gv_source.
 
 
@@ -1562,9 +1568,11 @@ FORM fill_out_item.
 
 
   gs_out_item-fx            = gv_vl_fx.
+  gs_out_item-fx_carried    = gv_fx_carried.
   " Item not passed through CALC: keep the last non-zero FX as well
-  IF gs_out_item-fx = 0.
-    gs_out_item-fx = gv_last_fx.
+  IF gs_out_item-fx = 0 AND gv_last_fx <> 0.
+    gs_out_item-fx         = gv_last_fx.
+    gs_out_item-fx_carried = abap_true.
   ENDIF.
 
   " DOC_FX (HSL / WSL) - every item, any company code and document type;
@@ -1788,7 +1796,8 @@ FORM fill_out_period.
     gs_out_per-icp        = 0.
   ENDIF.
 
-  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic CHANGING gs_out_per-fx.
+  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic
+                     CHANGING gs_out_per-fx gs_out_per-fx_carried.
 
   IF gv_fx_active = abap_true.
     gs_out_per-gi_curr        = gv_gi_curr.
