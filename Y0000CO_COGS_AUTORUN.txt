@@ -1,20 +1,41 @@
+*----------------------------------------------------------------------*
+* Description : Automates the Clean -> Queue -> Dispatch cycle of the
+*                COGS Save, in parallel per company (COGS)
+*----------------------------------------------------------------------*
+* ABAP Name     : Y0000CO_COGS_AUTORUN
+* Author        : AMORIMM
+* Date          : 28.08.2026
+* Reference No. : CTASK0106530
+*----------------------------------------------------------------------*
+*  Changes     (internal Version: Documentation/Info on line level)    *
+*----------------------------------------------------------------------*
+*  Date       Name    internal    Transp.No. Description               *
+*                    -Version-    Refer. No.                           *
+*  09.12.2026 AMORIMM     CTASK0114916   Screen checks: popup (I) and  *
+*                         RT 3555        back to the selection screen  *
+*                                        (E kept in background)        *
+*----------------------------------------------------------------------*
+
+
+*----------------------------------------------------------------------*
+*  Purpose
+*  Automates the Clean -> Queue -> Dispatch cycle in parallel per
+*  company, without needing to run Y0000CO_COGS_CLEAN and
+*  Y0000CO_COGS_SCHED manually, company by company.
+*
+*  Important technical notes from development:
+*  - Reuses ensure_period_ready and dispatch_next_from_queue_local
+*    directly from Y0000CO_COGS_SCHED (PERFORM ... IN PROGRAM) - the
+*    same already-validated logic, without duplicating sensitive code.
+*  - Clean runs SYNCHRONOUSLY (no VIA JOB) - stable version, reverted
+*    after the asynchronous job version caused race conditions and side
+*    effects between parallel executions of different companies.
+*  - Does NOT clean Y0000CO_COGS_LEG (template table, deliberately
+*    preserved).
+*----------------------------------------------------------------------*
+
 *&---------------------------------------------------------------------*
 *& Report Y0000CO_COGS_AUTORUN
-*&---------------------------------------------------------------------*
-*& Automates the Clean -> Queue -> Dispatch cycle in parallel per
-*& company, without needing to run Y0000CO_COGS_CLEAN and
-*& Y0000CO_COGS_SCHED manually, company by company.
-*&
-*& Reuses ensure_period_ready and dispatch_next_from_queue_local
-*& directly from Y0000CO_COGS_SCHED (PERFORM ... IN PROGRAM) - the
-*& same already-validated logic, without duplicating sensitive code.
-*&
-*& Clean runs SYNCHRONOUSLY (no VIA JOB) - stable version, reverted
-*& after the asynchronous job version caused race conditions and side
-*& effects between parallel executions of different companies.
-*&
-*& Does NOT clean Y0000CO_COGS_LEG (template table, deliberately
-*& preserved).
 *&---------------------------------------------------------------------*
 REPORT y0000co_cogs_autorun.
 
@@ -40,11 +61,21 @@ DATA: gt_bukrs TYPE STANDARD TABLE OF bukrs.
 START-OF-SELECTION.
 
   IF s_bukrs[] IS INITIAL.
-    MESSAGE 'Enter at least one Company Code' TYPE 'E'.
+    " Online: popup and back to the selection screen; background: E
+    IF sy-batch = abap_true.
+      MESSAGE 'Enter at least one Company Code' TYPE 'E'.
+    ENDIF.
+    MESSAGE 'Enter at least one Company Code' TYPE 'I'.
+    LEAVE LIST-PROCESSING.
   ENDIF.
 
   IF s_period[] IS INITIAL.
-    MESSAGE 'Enter at least one Period/Year' TYPE 'E'.
+    " Online: popup and back to the selection screen; background: E
+    IF sy-batch = abap_true.
+      MESSAGE 'Enter at least one Period/Year' TYPE 'E'.
+    ENDIF.
+    MESSAGE 'Enter at least one Period/Year' TYPE 'I'.
+    LEAVE LIST-PROCESSING.
   ENDIF.
 
   PERFORM get_distinct_bukrs.

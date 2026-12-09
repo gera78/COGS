@@ -11,7 +11,21 @@
 *----------------------------------------------------------------------*
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
-*                                                                      *
+*  02.12.2026 AMORIMM     CTASK0106530   VBEL2 read from BSEG with the *
+*                         RT 2050        full key (BUZEI), as FXCHK    *
+*  02.12.2026 AMORIMM     CTASK0106530   KTOSL YSC booked as FR3 (WE); *
+*                         RT 2050        closing diff of GR also on    *
+*                                        GR_IC (FX drift, doc 50003255)*
+*  09.12.2026 AMORIMM     CTASK0114916   FX with no balance (ACUM_GR_IC*
+*                         RT 3555        <= 0.0001) keeps the last non-*
+*                                        zero FX (IT, PT, carry-fwd),  *
+*                                        carried in Y0000CO_COGS_BAL-  *
+*                                        LAST_FX (FORM FX_RESOLVE)     *
+*  09.12.2026 AMORIMM     CTASK0114916   FX_CARRIED = 'X' on the lines *
+*                         RT 3555        whose FX is the last FX       *
+*  09.12.2026 AMORIMM     CTASK0114916   Screen checks: popup (I) and  *
+*                         RT 3555        back to the selection screen  *
+*                                        (FORM SCREEN_PARAM_ERROR)     *
 *----------------------------------------------------------------------*
 
 
@@ -126,6 +140,37 @@ FORM add_avg.
   ENDIF.
 ENDFORM.
 
+*&---------------------------------------------------------------------*
+*& FORM fx_resolve - FX of the balance, or the last non-zero FX
+*&---------------------------------------------------------------------*
+*& FX = ACUM_GR / ACUM_GR_IC while the IC balance is above 0.0001
+*& (same rule on IT, PT and carry-forward lines). With no IC balance
+*& (zero, negative or residual) or a zero ratio, FX keeps the last
+*& non-zero FX of the material/plant (GV_LAST_FX), which is carried
+*& to the next period in Y0000CO_COGS_BAL-LAST_FX. In that case FX
+*& does not match AC_WRX / AC_WRX_IC of the line (see ESPEC_FX_LAST)
+*& and P_CARRIED = 'X' (field FX_CARRIED of Y0000CO_COGS).
+*&---------------------------------------------------------------------*
+FORM fx_resolve USING    p_acum_gr    TYPE ty_num
+                         p_acum_gr_ic TYPE ty_num
+                CHANGING p_fx         TYPE ty_num
+                         p_carried    TYPE flag.
+
+  CLEAR: p_fx, p_carried.
+
+  IF p_acum_gr_ic > ( 1 / 10000 ).
+    p_fx = p_acum_gr / p_acum_gr_ic.
+  ENDIF.
+
+  IF p_fx <> 0.
+    gv_last_fx = p_fx.
+  ELSEIF gv_last_fx <> 0.
+    p_fx      = gv_last_fx.
+    p_carried = abap_true.
+  ENDIF.
+
+ENDFORM.
+
 FORM adjust_balance_gr.
   DATA : lv_total TYPE ty_num,
          lv_dif   TYPE ty_num.
@@ -138,6 +183,15 @@ FORM adjust_balance_gr.
   lv_dif   = gv_vl_hsl - lv_total.
 
   CHECK lv_dif IS NOT INITIAL.
+
+  " Keep GR_IC aligned with GR: the closing difference (e.g. a line
+  " with a transaction key not handled in PROCESS_BLART_WE) is also
+  " applied to GR_IC, with the document's own GR_IC/GR ratio (1 when
+  " the document currency equals the local currency). Otherwise only
+  " GR moves and FX = ACUM_GR / ACUM_GR_IC drifts from that line on.
+  IF gv_vl_gr IS NOT INITIAL.
+    gv_vl_gr_ic = gv_vl_gr_ic + lv_dif * ( gv_vl_gr_ic / gv_vl_gr ).
+  ENDIF.
 
   gv_vl_gr      = gv_vl_gr      + lv_dif.
 
@@ -202,6 +256,10 @@ FORM append_carryforward_line USING p_type_rec TYPE y0000co_cogs-type_rec
   <fs_output>-ac_tot      = gv_acum_tot.
   <fs_output>-tot_qtty    = gv_qt_acum.
 
+  " FX of the opening balance, or the last non-zero FX (LAST_FX)
+  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic
+                     CHANGING <fs_output>-fx <fs_output>-fx_carried.
+
   CLEAR: <fs_output>-gr, <fs_output>-fr1, <fs_output>-fr3,
          <fs_output>-bsx, <fs_output>-ser, <fs_output>-msl,
          <fs_output>-hsl, <fs_output>-wsl.
@@ -250,6 +308,7 @@ FORM append_carryforward_line USING p_type_rec TYPE y0000co_cogs-type_rec
     gi_curr        = gv_gi_curr
     gi_mrate_acc   = gv_gi_mrate_acc
     gi_invcurr_acc = gv_gi_invcurr_acc
+    last_fx        = gv_last_fx
   ) TO gt_precision.
 
 ENDFORM.
@@ -724,9 +783,8 @@ FORM calc.
     gv_vl_un_icp = gv_acum_gr_ic / gv_qt_acum .
   ENDIF.
 
-  IF gv_acum_gr_ic IS NOT INITIAL.
-    gv_vl_fx     = gv_acum_gr / gv_acum_gr_ic .
-  ENDIF.
+  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic
+                     CHANGING gv_vl_fx gv_fx_carried.
 
 
   IF gv_qt_msl IS NOT INITIAL.
@@ -1023,7 +1081,8 @@ FORM check_authority.
       ID 'BUKRS' FIELD lv_bukrs.
 
     IF sy-subrc NE 0.
-      MESSAGE e460(f5) WITH lv_bukrs.
+      MESSAGE e460(f5) WITH lv_bukrs INTO DATA(lv_auth_msg).
+      PERFORM screen_param_error USING lv_auth_msg.
     ENDIF.
 
 
@@ -1086,26 +1145,46 @@ FORM check_item_change.
 ENDFORM.
 
 
+*&---------------------------------------------------------------------*
+*& FORM screen_param_error - invalid selection screen parameter
+*&---------------------------------------------------------------------*
+*& Online: information popup (type I) and back to
+*& the selection screen (LEAVE LIST-PROCESSING, START-OF-SELECTION).
+*& Background: keeps type E, so the job is cancelled and the error is
+*& visible in SM37 (type I would end the job as finished).
+*&---------------------------------------------------------------------*
+FORM screen_param_error USING p_text TYPE csequence.
+
+  IF sy-batch = abap_true.
+    MESSAGE p_text TYPE 'E'.
+  ENDIF.
+
+  MESSAGE p_text TYPE 'I'.
+  LEAVE LIST-PROCESSING.
+
+ENDFORM.
+
 FORM check_param.
 
 
   IF lines( s_period ) > 1.
-    MESSAGE e398(00) WITH 'Enter only a Period/Year date range'.
+    PERFORM screen_param_error USING 'Enter only a Period/Year date range'.
   ENDIF.
 
   IF lines( s_period ) = 0.
-    MESSAGE e398(00) WITH 'Enter at least a Period/Year date range'.
+    PERFORM screen_param_error USING 'Enter at least a Period/Year date range'.
   ENDIF.
 
   IF p_excel = abap_true.
 
     " Mandatory validation for background execution
+    " (before: message I + EXIT, which only left this FORM and the
+    " program went on without the directory)
     IF sy-batch = abap_true AND p_dir IS INITIAL.
-      MESSAGE 'Server directory/file must be informed for background execution.' TYPE 'I'.
-      EXIT.
+      PERFORM screen_param_error
+        USING 'Server directory/file must be informed for background execution.'.
     ELSEIF sy-batch = abap_false AND p_dir IS INITIAL AND p_serv IS NOT INITIAL.
-      MESSAGE 'Server directory/file must be informed execution.' TYPE 'I'.
-      EXIT.
+      PERFORM screen_param_error USING 'Server directory/file must be informed execution.'.
     ENDIF.
 
   ENDIF.
@@ -1118,7 +1197,7 @@ FORM check_param.
 
 
   IF s_bukrs[] IS INITIAL AND s_werks[] IS INITIAL.
-    MESSAGE 'Fill in at least BUKRS or WERKS' TYPE 'E'.
+    PERFORM screen_param_error USING 'Fill in at least BUKRS or WERKS'.
   ENDIF.
 
 
@@ -1171,6 +1250,7 @@ FORM clear_var_accumulated.
   CLEAR: gv_vl_per_gr, gv_vl_per_fr1, gv_vl_per_fr3, gv_vl_per_bsx, gv_vl_per_ser, gv_vl_per_sum.
   CLEAR: gv_percent_gr  , gv_percent_fr1    , gv_percent_fr3, gv_percent_bsx, gv_percent_ser.
   CLEAR: gv_gi_curr, gv_gi_mrate_acc, gv_gi_invcurr_acc.
+  CLEAR: gv_last_fx.
 ENDFORM.
 
 FORM clear_var_period.
@@ -1190,7 +1270,7 @@ FORM clear_var_pivot .
          gv_qt_mov,     gv_vl_icp,     gv_vl_un_icp,
          gv_vl_ser_ic.
 
-  CLEAR: gv_vl_gr_ic,   gv_vl_fx,      gv_type_rec,
+  CLEAR: gv_vl_gr_ic,   gv_vl_fx,      gv_type_rec,   gv_fx_carried,
          gv_type,       gv_vl_hsl_per, gv_source.
 
 
@@ -1512,6 +1592,12 @@ FORM fill_out_item.
 
 
   gs_out_item-fx            = gv_vl_fx.
+  gs_out_item-fx_carried    = gv_fx_carried.
+  " Item not passed through CALC: keep the last non-zero FX as well
+  IF gs_out_item-fx = 0 AND gv_last_fx <> 0.
+    gs_out_item-fx         = gv_last_fx.
+    gs_out_item-fx_carried = abap_true.
+  ENDIF.
 
   " DOC_FX (HSL / WSL) - every item, any company code and document type;
   " the other GI FX fields only for goods issues of the companies in
@@ -1734,11 +1820,8 @@ FORM fill_out_period.
     gs_out_per-icp        = 0.
   ENDIF.
 
-  IF gv_acum_gr_ic <> 0  AND gv_acum_gr_ic > ( 1 / 10000 ).
-    gs_out_per-fx           = gv_acum_gr / gv_acum_gr_ic.
-  ELSE.
-    gs_out_per-fx           = 0.
-  ENDIF.
+  PERFORM fx_resolve USING gv_acum_gr gv_acum_gr_ic
+                     CHANGING gs_out_per-fx gs_out_per-fx_carried.
 
   IF gv_fx_active = abap_true.
     gs_out_per-gi_curr        = gv_gi_curr.
@@ -1808,6 +1891,7 @@ FORM fill_out_period.
           gi_curr        = gv_gi_curr
           gi_mrate_acc   = gv_gi_mrate_acc
           gi_invcurr_acc = gv_gi_invcurr_acc
+          last_fx        = gv_last_fx
         ) TO gt_precision.
 
       APPEND gs_out_per TO gt_out.
@@ -1931,6 +2015,7 @@ FORM get_aux_data.
            bukrs TYPE bseg-bukrs,
            belnr TYPE bseg-belnr,
            gjahr TYPE bseg-gjahr,
+           buzei TYPE bseg-buzei,
            vbel2 TYPE bseg-vbel2,
          END OF ty_bseg_light.
 
@@ -1950,6 +2035,9 @@ FORM get_aux_data.
 
   DATA lt_bseg TYPE STANDARD TABLE OF ty_bseg_light.
 
+  DATA lt_bseg_hash TYPE HASHED TABLE OF ty_bseg_light
+        WITH UNIQUE KEY bukrs belnr gjahr buzei.
+
   DATA lt_vbeln TYPE SORTED TABLE OF vbak-vbeln
          WITH UNIQUE KEY table_line.
 
@@ -1964,28 +2052,37 @@ FORM get_aux_data.
 
   CHECK gt_out IS NOT INITIAL.
 
-  SELECT bukrs belnr gjahr vbel2
+  " VBEL2 is read from the BSEG line of the ACDOCA line itself (full
+  " key BUKRS/BELNR/GJAHR/BUZEI), the same rule used by the FX check
+  " report Y0000CO_COGS_FXCHK. Before, BUZEI was not part of the key
+  " and the sales document came from an arbitrary line of the
+  " accounting document (blank or wrong when the lines differ).
+  SELECT bukrs belnr gjahr buzei vbel2
     FROM bseg
     INTO CORRESPONDING FIELDS OF TABLE lt_bseg
     FOR ALL ENTRIES IN gt_out
     WHERE bukrs = gt_out-bukrs
       AND belnr = gt_out-belnr
-      AND gjahr = gt_out-gjahr.
+      AND gjahr = gt_out-gjahr
+      AND buzei = gt_out-buzei.
 
-
-
-  SORT lt_bseg BY bukrs belnr gjahr.
+  SORT lt_bseg BY bukrs belnr gjahr buzei.
+  DELETE ADJACENT DUPLICATES FROM lt_bseg
+    COMPARING bukrs belnr gjahr buzei.
+  lt_bseg_hash = lt_bseg.
+  FREE lt_bseg.
 
   LOOP AT gt_out ASSIGNING FIELD-SYMBOL(<fs_out>).
-    READ TABLE lt_bseg ASSIGNING FIELD-SYMBOL(<fs_bseg>)
-      WITH KEY bukrs = <fs_out>-bukrs
-               belnr = <fs_out>-belnr
-               gjahr = <fs_out>-gjahr.
-
 
     IF <fs_out>-type_rec  = 'PT'.
       <fs_out>-maktx  = 'PERIOD TOTAL'.
     ENDIF.
+
+    READ TABLE lt_bseg_hash ASSIGNING FIELD-SYMBOL(<fs_bseg>)
+      WITH TABLE KEY bukrs = <fs_out>-bukrs
+                     belnr = <fs_out>-belnr
+                     gjahr = <fs_out>-gjahr
+                     buzei = <fs_out>-buzei.
 
     IF sy-subrc = 0.
       <fs_out>-vbel2 = <fs_bseg>-vbel2.
@@ -4730,6 +4827,8 @@ FORM load_opening_balance
     gv_gi_mrate_acc   = ls_balance-gi_mrate_acc.
     gv_gi_invcurr_acc = ls_balance-gi_invcurr_acc.
 
+    gv_last_fx        = ls_balance-last_fx.
+
     p_found = abap_true.
 
   ENDIF.
@@ -5069,6 +5168,10 @@ FORM process_blart_we.
     WHEN 'BSX'.  PERFORM get_blart_we_bsx.
     WHEN 'FR1'.  PERFORM get_blart_we_fr1.
     WHEN 'FR3'.  PERFORM get_blart_we_fr3.
+    " YSC (customer transaction key, product cost) is booked as FR3.
+    " Without it the value fell into the closing difference of
+    " ADJUST_BALANCE_GR (GR only), breaking GR_IC and FX.
+    WHEN 'YSC'.  PERFORM get_blart_we_fr3.
     WHEN 'GBB'.  PERFORM get_blart_we_gbb.
     WHEN 'PRD'.  PERFORM get_blart_we_prd.
     WHEN 'SER'.  PERFORM get_blart_we_ser.

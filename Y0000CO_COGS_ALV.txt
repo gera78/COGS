@@ -11,7 +11,8 @@
 *----------------------------------------------------------------------*
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
-*                                                                      *
+*  09.12.2026 AMORIMM     CTASK0114916   Column FX_CARRIED (FX Carried)*
+*                         RT 3555                                      *
 *----------------------------------------------------------------------*
 
 
@@ -133,6 +134,7 @@ FORM adjust_salv_columns USING pr_salv TYPE REF TO cl_salv_table.
   set_col 'WRX_IC'        'GR Invoice Curr'.
   set_col 'ICP'           'ICP Doc Curr'.
   set_col 'FX'            'FX'.
+  set_col 'FX_CARRIED'    'FX Carried'.
 
   set_col 'AC_WRX_IC'     'GR Inv Curr Acc'.
 
@@ -354,6 +356,12 @@ FORM build_field_catalog.
   gs_fcat-fieldname   = 'FX'.
   gs_fcat-coltext     = 'FX'.
   gs_fcat-decimals_o  = 4.   " <-- sets the decimal places
+  APPEND gs_fcat TO gt_fcat.
+
+  " X = FX is the last non-zero FX (no IC balance on the line)
+  CLEAR gs_fcat.
+  gs_fcat-fieldname   = 'FX_CARRIED'.
+  gs_fcat-coltext     = 'FX Carried'.
   APPEND gs_fcat TO gt_fcat.
 
 *  add_fcat: 'AC_WRX_IC' 'GR Inv Curr Acc'.
