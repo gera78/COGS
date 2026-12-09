@@ -11,7 +11,9 @@
 *----------------------------------------------------------------------*
 *  Date       Name    internal    Transp.No. Description               *
 *                    -Version-    Refer. No.                           *
-*                                                                      *
+*  09.12.2026 AMORIMM                    Screen checks: popup (I) and  *
+*                                        back to the selection screen  *
+*                                        (FORM SCREEN_PARAM_ERROR, F01)*
 *----------------------------------------------------------------------*
 
 
@@ -690,23 +692,17 @@ ENDFORM.
 FORM check_param_adm.
 
   IF lines( s_period ) > 1.
-    MESSAGE i398(00) WITH 'Enter only a Period/Year date range'.
-*    EXIT.
-    RETURN.
+    PERFORM screen_param_error USING 'Enter only a Period/Year date range'.
   ENDIF.
 
   IF lines( s_period ) = 0.
-    MESSAGE i398(00) WITH 'Enter at least a Period/Year date range'.
-*    EXIT.
-    RETURN.
+    PERFORM screen_param_error USING 'Enter at least a Period/Year date range'.
   ENDIF.
 
 
   IF p_chain <> 'X' AND p_bldseq IS INITIAL AND p_runleg <> 'X'
    AND ( s_bukrs[] IS INITIAL OR s_werks[] IS INITIAL ) AND p_dbg = ''.
-    MESSAGE i398(00) WITH 'Enter BUKRS and WERKS (required in Admin) !!!'.
-*    EXIT.
-    RETURN.
+    PERFORM screen_param_error USING 'Enter BUKRS and WERKS (required in Admin) !!!'.
   ENDIF.
 
   gv_ref = p_ref.
@@ -1340,11 +1336,11 @@ ENDFORM.
 FORM execute_build_reference.
 
   IF p_confr IS INITIAL.
-    MESSAGE 'Check "Confirm build" to proceed' TYPE 'E'.
+    PERFORM screen_param_error USING 'Check "Confirm build" to proceed'.
   ENDIF.
 
   IF p_refcur IS INITIAL AND p_refavg IS INITIAL AND p_refcls IS INITIAL.
-    MESSAGE 'Select at least one reference type to build' TYPE 'E'.
+    PERFORM screen_param_error USING 'Select at least one reference type to build'.
   ENDIF.
 
   IF p_refcls = 'X'.
@@ -1460,11 +1456,11 @@ ENDFORM.
 FORM execute_delete.
 
   IF p_confd IS INITIAL.
-    MESSAGE 'Check "Confirm delete" to proceed' TYPE 'E'.
+    PERFORM screen_param_error USING 'Check "Confirm delete" to proceed'.
   ENDIF.
 
   IF s_bukrs[] IS INITIAL OR s_period[] IS INITIAL.
-    MESSAGE 'Enter BUKRS and the starting period to delete' TYPE 'E'.
+    PERFORM screen_param_error USING 'Enter BUKRS and the starting period to delete'.
   ENDIF.
 
   DATA: lv_deletion_run_id TYPE y0000co_run_id,
@@ -1507,7 +1503,7 @@ ENDFORM.
 FORM execute_save.
 
   IF p_confs IS INITIAL.
-    MESSAGE 'Check "Confirm save" to proceed' TYPE 'E'.
+    PERFORM screen_param_error USING 'Check "Confirm save" to proceed'.
   ENDIF.
 
   DATA: lt_candidates TYPE STANDARD TABLE OF y0000co_cogs_per,
@@ -1607,11 +1603,11 @@ ENDFORM.
 FORM execute_user_mode.
 
   IF lines( s_period ) > 1.
-    MESSAGE e398(00) WITH 'Enter only a Period/Year date range'.
+    PERFORM screen_param_error USING 'Enter only a Period/Year date range'.
   ENDIF.
 
   IF lines( s_period ) = 0.
-    MESSAGE e398(00) WITH 'Enter at least a Period/Year date range'.
+    PERFORM screen_param_error USING 'Enter at least a Period/Year date range'.
   ENDIF.
 
   IF s_period[ 1 ]-low IS NOT INITIAL AND s_period[ 1 ]-high IS INITIAL.
@@ -1621,7 +1617,7 @@ FORM execute_user_mode.
   ENDIF.
 
   IF s_bukrs[] IS INITIAL AND s_werks[] IS INITIAL.
-    MESSAGE 'Fill in at least BUKRS or WERKS' TYPE 'E'.
+    PERFORM screen_param_error USING 'Fill in at least BUKRS or WERKS'.
   ENDIF.
 
   PERFORM retrieve_period_data.

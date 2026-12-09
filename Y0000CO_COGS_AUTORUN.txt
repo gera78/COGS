@@ -40,11 +40,21 @@ DATA: gt_bukrs TYPE STANDARD TABLE OF bukrs.
 START-OF-SELECTION.
 
   IF s_bukrs[] IS INITIAL.
-    MESSAGE 'Enter at least one Company Code' TYPE 'E'.
+    " Online: popup and back to the selection screen; background: E
+    IF sy-batch = abap_true.
+      MESSAGE 'Enter at least one Company Code' TYPE 'E'.
+    ENDIF.
+    MESSAGE 'Enter at least one Company Code' TYPE 'I' DISPLAY LIKE 'E'.
+    LEAVE LIST-PROCESSING.
   ENDIF.
 
   IF s_period[] IS INITIAL.
-    MESSAGE 'Enter at least one Period/Year' TYPE 'E'.
+    " Online: popup and back to the selection screen; background: E
+    IF sy-batch = abap_true.
+      MESSAGE 'Enter at least one Period/Year' TYPE 'E'.
+    ENDIF.
+    MESSAGE 'Enter at least one Period/Year' TYPE 'I' DISPLAY LIKE 'E'.
+    LEAVE LIST-PROCESSING.
   ENDIF.
 
   PERFORM get_distinct_bukrs.

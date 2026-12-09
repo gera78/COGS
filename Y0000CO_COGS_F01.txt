@@ -23,6 +23,9 @@
 *                                        LAST_FX (FORM FX_RESOLVE)     *
 *  09.12.2026 AMORIMM                    FX_CARRIED = 'X' on the lines *
 *                                        whose FX is the last FX       *
+*  09.12.2026 AMORIMM                    Screen checks: popup (I) and  *
+*                                        back to the selection screen  *
+*                                        (FORM SCREEN_PARAM_ERROR)     *
 *----------------------------------------------------------------------*
 
 
@@ -1078,7 +1081,8 @@ FORM check_authority.
       ID 'BUKRS' FIELD lv_bukrs.
 
     IF sy-subrc NE 0.
-      MESSAGE e460(f5) WITH lv_bukrs.
+      MESSAGE e460(f5) WITH lv_bukrs INTO DATA(lv_auth_msg).
+      PERFORM screen_param_error USING lv_auth_msg.
     ENDIF.
 
 
@@ -1141,26 +1145,46 @@ FORM check_item_change.
 ENDFORM.
 
 
+*&---------------------------------------------------------------------*
+*& FORM screen_param_error - invalid selection screen parameter
+*&---------------------------------------------------------------------*
+*& Online: information popup (type I, shown like an error) and back to
+*& the selection screen (LEAVE LIST-PROCESSING, START-OF-SELECTION).
+*& Background: keeps type E, so the job is cancelled and the error is
+*& visible in SM37 (type I would end the job as finished).
+*&---------------------------------------------------------------------*
+FORM screen_param_error USING p_text TYPE csequence.
+
+  IF sy-batch = abap_true.
+    MESSAGE p_text TYPE 'E'.
+  ENDIF.
+
+  MESSAGE p_text TYPE 'I' DISPLAY LIKE 'E'.
+  LEAVE LIST-PROCESSING.
+
+ENDFORM.
+
 FORM check_param.
 
 
   IF lines( s_period ) > 1.
-    MESSAGE e398(00) WITH 'Enter only a Period/Year date range'.
+    PERFORM screen_param_error USING 'Enter only a Period/Year date range'.
   ENDIF.
 
   IF lines( s_period ) = 0.
-    MESSAGE e398(00) WITH 'Enter at least a Period/Year date range'.
+    PERFORM screen_param_error USING 'Enter at least a Period/Year date range'.
   ENDIF.
 
   IF p_excel = abap_true.
 
     " Mandatory validation for background execution
+    " (before: message I + EXIT, which only left this FORM and the
+    " program went on without the directory)
     IF sy-batch = abap_true AND p_dir IS INITIAL.
-      MESSAGE 'Server directory/file must be informed for background execution.' TYPE 'I'.
-      EXIT.
+      PERFORM screen_param_error
+        USING 'Server directory/file must be informed for background execution.'.
     ELSEIF sy-batch = abap_false AND p_dir IS INITIAL AND p_serv IS NOT INITIAL.
-      MESSAGE 'Server directory/file must be informed execution.' TYPE 'I'.
-      EXIT.
+      PERFORM screen_param_error USING 'Server directory/file must be informed execution.'.
     ENDIF.
 
   ENDIF.
@@ -1173,7 +1197,7 @@ FORM check_param.
 
 
   IF s_bukrs[] IS INITIAL AND s_werks[] IS INITIAL.
-    MESSAGE 'Fill in at least BUKRS or WERKS' TYPE 'E'.
+    PERFORM screen_param_error USING 'Fill in at least BUKRS or WERKS'.
   ENDIF.
 
 
